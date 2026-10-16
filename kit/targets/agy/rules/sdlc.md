@@ -6,7 +6,7 @@ trigger: always_on
 # SDLC Kit Rules
 
 1. **Role Invariant**: Only the `developer` role/subagent may write or modify application code (`src/**`, `app/**`, `lib/**`, configuration). The orchestrator, analyst, architect, and qa roles are strictly read-only regarding production source code.
-2. **Context Engine First**: State updates and context inspections MUST be performed via the SDLC Context Engine (MCP tools `sdlc_*` or CLI `bin/sdlc-ctx`), NOT by manually modifying baton files.
+2. **Context Engine First & No Phantom File Reads**: State updates, specifications (ACs, BRs, edge cases), and design context MUST be inspected and updated via the SDLC Context Engine (MCP tools `sdlc_*` or CLI `bin/sdlc-ctx`), NOT by manually modifying baton files or guessing raw file paths on disk. The SQLite database is the authoritative Single Source of Truth; raw markdown files (`proposal.md`, `design.md`, `tasks.md` under `openspec/changes/`) only exist if explicitly exported via `bin/sdlc-ctx sync export`. Agents MUST NOT attempt to read non-existent markdown files from disk.
 3. **Spec Lock Requirement**: No implementation (Phase S4) can begin without an approved SPEC LOCK (Phase S2) and DESIGN REVIEW (Phase S3).
 4. **Traceability**: All code changes and test cases must link back to specific Acceptance Criteria IDs (`AC-*`).
 5. **Clean Git State**: Changes should be isolated on dedicated feature branches or worktrees (`feat/<slug>`, `bugfix/<slug>`).

@@ -64,7 +64,8 @@ Run these in order during S1 Step 4; defer the detailed procedure to each skill:
   bin/sdlc-ctx spec commit-spec-lock --change "<name>" --scope tiny|standard
   bin/sdlc-ctx sync export --change "<name>" --dir ./openspec/changes/<name>
   ```
-- Also output `proposal.md` + `specs/<capability>/spec.md` deltas for OpenSpec.
+- Requirements are stored directly in SQLite Context Engine. Exporting human-readable `proposal.md` + spec deltas to `openspec/changes/<name>` is done via `sync export` above for Git PR review.
+
 
 ## Hard rules (carry verbatim)
 

@@ -54,8 +54,7 @@ pass from zero after an interruption re-spends the entire prior run's token cost
 
 - **CPP baton**: `_glossary.md`, `_handoff.md` (pay attention to the developer's `watch_items`),
   `_decisions.jsonl`, `_state.json`. Verify S4 done.
-- **Change workspace**: `proposal.md`, spec deltas (ACs), `design.md`, `openapi.yaml`, `tasks.md`
-  (all required tasks `[x]`?), `dev-test-report.md`.
+- **Change requirements & design**: Query ACs, schemas, and tasks directly from Context Engine via MCP (`sdlc_audit_and_verify(action="inspect_qa_context", ...)` or `sdlc_inspect_query`). Do NOT attempt to read unexported `proposal.md` from disk.
 - **Context (role-scoped — read ONLY these)**: `context/{stack,conventions}.md` (test/coverage
   commands, test conventions). Open `context/architecture.md` only for integration/e2e design,
   `context/legacy-ref.md` only if the change touches a legacy area; skip `project.md`.

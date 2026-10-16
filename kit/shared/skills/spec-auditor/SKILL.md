@@ -23,13 +23,15 @@ Audit ONLY `proposal.md` + the spec deltas. Does NOT touch design.md, openapi.ya
   ```bash
   bin/sdlc-ctx gate inspect --change-id "<change>" --gate SPEC_LOCK
   ```
-- Inspect structured requirements & acceptance criteria:
+- Inspect structured requirements & acceptance criteria (Primary Source of Truth):
   ```bash
   bin/sdlc-ctx spec list-req --change-id "<change>"
   ```
-- Exported/synced OpenSpec markdown:
+- Exported OpenSpec markdown (optional, inspect ONLY IF already exported via `sync export`):
   - `openspec/changes/<change>/proposal.md`
   - spec deltas under `openspec/changes/<change>/specs/{capability}/spec.md`
+  *(Note: Do NOT fail or attempt to read these if `openspec/changes/<change>/` does not exist on disk)*
+
 
 ## Checks
 
