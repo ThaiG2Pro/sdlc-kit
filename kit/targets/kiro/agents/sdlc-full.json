@@ -6,13 +6,15 @@
     "read",
     "write",
     "shell",
-    "subagent"
+    "subagent",
+    "@sdlc-context"
   ],
   "allowedTools": [
     "read",
     "write",
     "shell",
-    "subagent"
+    "subagent",
+    "@sdlc-context"
   ],
   "toolsSettings": {
     "write": {

@@ -180,6 +180,27 @@ def configure_mcp():
             except Exception as e:
                 log_warn(f"Could not auto-configure Claude Desktop: {e}")
 
+    # 3. Claude Code project-level .mcp.json (portable relative command, dynamic branch/worktree DB)
+    claude_code_mcp = os.path.join(REPO_ROOT, ".mcp.json")
+    try:
+        cc_data = {}
+        if os.path.exists(claude_code_mcp) and os.path.getsize(claude_code_mcp) > 0:
+            with open(claude_code_mcp, "r", encoding="utf-8") as f:
+                cc_data = json.load(f)
+        cc_servers = cc_data.get("mcpServers", {})
+        cc_servers["sdlc-context"] = {
+            "command": "./bin/sdlc-mcp",
+            "args": []
+        }
+        cc_data["mcpServers"] = cc_servers
+        with open(claude_code_mcp, "w", encoding="utf-8") as f:
+            json.dump(cc_data, f, indent=2)
+            f.write("\n")
+        log_ok("Claude Code: Registered 'sdlc-context' in ./.mcp.json")
+        configured_any = True
+    except Exception as e:
+        log_warn(f"Could not auto-configure Claude Code .mcp.json: {e}")
+
     # Display configuration block for manual paste
     print("\n  " + BOLD + "Manual MCP Configuration snippet (for Cursor / VS Code / Claude):" + RESET)
     manual_snippet = {

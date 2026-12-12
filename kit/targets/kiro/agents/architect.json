@@ -6,12 +6,14 @@
     "read",
     "write",
     "shell",
-    "code"
+    "code",
+    "@sdlc-context"
   ],
   "allowedTools": [
     "read",
     "code",
-    "shell"
+    "shell",
+    "@sdlc-context"
   ],
   "toolsSettings": {
     "write": {

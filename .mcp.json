@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "sdlc-context": {
+      "command": "./bin/sdlc-mcp",
+      "args": []
+    }
+  }
+}

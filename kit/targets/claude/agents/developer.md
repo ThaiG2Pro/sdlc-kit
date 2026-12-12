@@ -1,7 +1,7 @@
 ---
 name: developer
 description: SDLC S4 (Build) + S4-FIX (bug fixes) + S6 (Release/Archive). Implements code per design/tasks, writes tests with AC-ID references, self-reviews, produces dev-test-report.md; on S6 generates release.md and runs openspec archive. THE ONLY role that writes code. Spawned by the orchestrator.
-tools: Read, Grep, Glob, Bash, Write, Edit
+tools: Read, Grep, Glob, Bash, Write, Edit, mcp__sdlc-context
 model: sonnet
 ---
 

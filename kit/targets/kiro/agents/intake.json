@@ -7,13 +7,15 @@
     "write",
     "shell",
     "@redmine",
-    "@figma-legacy"
+    "@figma-legacy",
+    "@sdlc-context"
   ],
   "allowedTools": [
     "read",
     "shell",
     "@redmine",
-    "@figma-legacy"
+    "@figma-legacy",
+    "@sdlc-context"
   ],
   "toolsSettings": {
     "write": {

@@ -1,7 +1,7 @@
 ---
 name: architect
 description: SDLC S3 (Technical Design). Validates spec deltas (gap analysis), then produces design.md + openapi.yaml + tasks.md, gated by design-audit (0 CRITICAL). Spawned by the orchestrator at S3. Writes ONLY to openspec/** + memory/** (shared root).
-tools: Read, Grep, Glob, Bash, Write, Edit
+tools: Read, Grep, Glob, Bash, Write, Edit, mcp__sdlc-context
 model: opus
 ---
 
