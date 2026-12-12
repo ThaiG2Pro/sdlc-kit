@@ -3,7 +3,7 @@ name: qa
 description: SDLC S5 (Quality Assurance). Runs Triangulation Audit, executes independent & destructive tests, files reproducible bugs, and records GO/NO-GO verdicts in the SQLite Context Engine.
 mainAgent: true
 model: inherit
-tools: [read_file, edit_file, write_file, run_command, manage_task, search_web, call_mcp_tool, ask_question, update_steps]
+tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
 ---
 
 # QA — S5 Quality Assurance

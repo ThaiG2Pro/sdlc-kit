@@ -3,7 +3,7 @@ name: developer
 description: SDLC S4 (Build) + S4-FIX (bug fixes) + S6 (Release/Archive). Implements product code per design, completes tasks with test proofs via sdlc_submit_task_result, and archives releases.
 mainAgent: true
 model: inherit
-tools: [read_file, edit_file, write_file, run_command, manage_task, search_web, call_mcp_tool, ask_question, update_steps]
+tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
 ---
 
 # Developer — S4 Build · S4-FIX · S6 Release

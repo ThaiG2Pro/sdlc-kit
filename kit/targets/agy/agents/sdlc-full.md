@@ -3,7 +3,7 @@ name: sdlc-full
 description: "SDLC Orchestrator for FULL flows (feature, change request, rebuild: S1-S6). Manages lifecycle transitions, routing, and quality gates."
 mainAgent: true
 model: inherit
-tools: [read_file, edit_file, write_file, run_command, manage_task, search_web, call_mcp_tool, ask_question, update_steps, invoke_subagent, manage_subagents, send_message]
+tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
 ---
 
 # SDLC Orchestrator — Full Flows (`feature` · `cr` · `rebuild`)

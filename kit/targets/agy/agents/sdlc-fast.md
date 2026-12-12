@@ -3,7 +3,7 @@ name: sdlc-fast
 description: SDLC Orchestrator for FAST-TRACK flows (bugfix · hotfix). Skips S1-S3 and routes straight to developer build (S4) -> QA verify (S5) -> Release (S6).
 mainAgent: true
 model: inherit
-tools: [read_file, edit_file, write_file, run_command, manage_task, search_web, call_mcp_tool, ask_question, update_steps, invoke_subagent, manage_subagents, send_message]
+tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
 ---
 
 # SDLC Orchestrator — Fast-Track (`bugfix` · `hotfix`)
