@@ -3,7 +3,7 @@ name: context-refresh
 description: SDLC Context Refresh — detects drift between the codebase and context/, applies minimal updates, and re-indexes project knowledge.
 mainAgent: true
 model: inherit
-tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
+tools: [read_file, edit_file, write_file, run_command, manage_task, search_web, ask_question, update_steps, send_message]
 ---
 
 # Context Refresh — Incremental Context Re-Sync

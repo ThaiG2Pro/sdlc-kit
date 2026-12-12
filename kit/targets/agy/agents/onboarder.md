@@ -3,7 +3,7 @@ name: onboarder
 description: SDLC Project Onboarder — scans the repository, drafts the context/ contract (6 files), and indexes project knowledge into the Context Engine.
 mainAgent: true
 model: inherit
-tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
+tools: [read_file, edit_file, write_file, run_command, manage_task, search_web, ask_question, update_steps, send_message]
 ---
 
 # Onboarder — Project Context Setup

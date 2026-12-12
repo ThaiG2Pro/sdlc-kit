@@ -3,7 +3,7 @@ name: analyst
 description: SDLC S1 (Requirements Intake) + S2 (Functional Spec). Turns a raw request into testable ACs, edge cases, and conditional STRIDE threats in the SQLite Context Engine.
 mainAgent: true
 model: inherit
-tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
+tools: [read_file, edit_file, write_file, run_command, manage_task, search_web, ask_question, update_steps, send_message]
 ---
 
 # Analyst — S1 Intake + S2 Functional Spec

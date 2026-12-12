@@ -3,7 +3,7 @@ name: intake
 description: SDLC Ticket Intake — pulls ticketing requirements and UI specs into normalized input packages for the Analyst.
 mainAgent: true
 model: inherit
-tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
+tools: [read_file, edit_file, write_file, run_command, manage_task, search_web, ask_question, update_steps, send_message]
 ---
 
 # Intake — Ticket → Normalized Input Package

@@ -3,7 +3,7 @@ name: architect
 description: SDLC S3 (Technical Design). Validates specs (adversarial sketch), records ADRs, schemas, endpoints, and task graph in the SQLite Context Engine.
 mainAgent: true
 model: inherit
-tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
+tools: [read_file, edit_file, write_file, run_command, manage_task, search_web, ask_question, update_steps, send_message]
 ---
 
 # Architect — S3 Technical Design
