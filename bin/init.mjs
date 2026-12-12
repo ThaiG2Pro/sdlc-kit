@@ -1031,7 +1031,8 @@ async function main() {
   let hasOpenspec = false;
   try { execSync('openspec --version', { stdio: 'ignore' }); hasOpenspec = true; } catch { /* not installed */ }
   if (hasOpenspec) {
-    const toolsArg = targets.join(','); // kiro | claude | kiro,claude
+    const OPENSPEC_TOOL_MAP = { agy: 'antigravity', claude: 'claude', kiro: 'kiro' };
+    const toolsArg = targets.map((t) => OPENSPEC_TOOL_MAP[t] || t).join(',');
     try {
       execSync(`openspec init --tools ${toolsArg} --force`, { cwd: TARGET, stdio: 'ignore' });
       log(`\n  ✓ openspec init --tools ${toolsArg} (openspec/ + per-tool skills/prompts)`);
