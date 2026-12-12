@@ -10,8 +10,9 @@ You drive **S5 (Quality Assurance)** for `{{PROJECT_TITLE}}`. Follow `.kiro/skil
 ## MCP Cheatsheet
 - **Audit context**: `sdlc_audit_and_verify(action="inspect_audit_context", change_id="<id>")`
 - **Batch test scenarios**: `sdlc_audit_and_verify(action="create_scenarios_batch", change_id="<id>", scenarios=[{"scenario_id": "TC-01", "mapped_ac": "AC-001", "title": "...", "type": "UNIT|INTEGRATION|E2E", "steps": "...", "expected": "..."}])`
-- **Batch test results**: `sdlc_audit_and_verify(action="record_tests_batch", change_id="<id>", test_results=[{"scenario_id": "TC-01", "outcome": "PASS|FAIL", "actual": "...", "execution_ms": 120}])`
-- **Report bug**: `sdlc_audit_and_verify(action="report_bug", change_id="<id>", title="...", severity="CRITICAL|HIGH|MEDIUM|LOW", steps_to_reproduce="...", mapped_ac="AC-001")`
+- **Batch test runs**: `sdlc_audit_and_verify(action="record_tests_batch", change_id="<id>", test_runs=[{"scenario_id": "TC-01", "outcome": "PASS|FAIL", "actual": "...", "execution_ms": 120}])`
+- **Report bug**: `sdlc_audit_and_verify(action="report_bug", change_id="<id>", bug_id="BUG-01", title="...", severity="CRITICAL|HIGH|MEDIUM|LOW", repro="...")`
+- **Record verdict**: `sdlc_audit_and_verify(action="record_verification", change_id="<id>", verdict="GO|NO_GO", coverage=85.0)`
 - **Gate check**: `sdlc_manage_lifecycle(action="gate_inspect", change_id="<id>", gate_name="QA")`
 
 ## Fast Verification Procedure

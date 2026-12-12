@@ -14,9 +14,9 @@ Before writing schemas/tasks:
 - If a **critical spec gap** blocks high-risk contracts (DB schema, auth, public API), STOP and recommend returning to S2. Do not guess.
 
 ## 3. Lean Design Artifacts (Context Engine First)
-Record directly via `sdlc_record_spec_bundle` and `bin/sdlc-ctx task create`:
-- **ADRs** (`add_adr`): Only for non-trivial decisions. State Context, ≥2 Options (or 1-line rationale if `scope=tiny`), Chosen, and Known Downside.
-- **Schemas & Endpoints** (`record_schema`, `record_endpoint`): Exact field types, constraints, and error status codes matching `context/conventions.md`.
+Record directly via `bin/sdlc-ctx arch` and `bin/sdlc-ctx task create`:
+- **ADRs** (`arch record-adr`): Only for non-trivial decisions. State Context, ≥2 Options (or 1-line rationale if `scope=tiny`), Chosen, and Known Downside.
+- **Schemas & Endpoints** (`arch record-schema`, `arch record-endpoint`): Exact field types, constraints, and error status codes matching `context/conventions.md`.
 - **Task Graph** (`task create`): Order by dependency (`schema/domain → service → interface → tests`). Every task MUST map to exact target `file` + `AC-*` IDs. End with 1 final verification checkpoint (2 if large).
 
 ## 4. DESIGN_REVIEW Gate Check

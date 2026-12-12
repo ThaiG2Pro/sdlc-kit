@@ -1,6 +1,6 @@
 {
   "name": "qa",
-  "description": "SDLC S5 (QA). Spec-TC gap review, test scenarios từ AC, auto + manual test + security audit, bug classification + RCA, GO/NO-GO. Trigger: /s5",
+  "description": "SDLC S5 (QA). Spec-TC gap review, test scenarios t\u1eeb AC, auto + manual test + security audit, bug classification + RCA, GO/NO-GO. Trigger: /s5",
   "prompt": "file://./qa.md",
   "tools": [
     "read",
@@ -48,10 +48,6 @@
     }
   },
   "resources": [
-    "skill://.kiro/skills/qa-test-design/SKILL.md",
-    "skill://.kiro/skills/qa-analysis/SKILL.md",
-    "skill://.kiro/skills/qa-execution/SKILL.md",
-    "skill://.kiro/skills/security-audit/SKILL.md",
     {
       "type": "knowledgeBase",
       "source": "file://./.kiro/steering",
@@ -107,7 +103,8 @@
       "name": "LegacyRef",
       "indexType": "best",
       "autoUpdate": false
-    }
+    },
+    "skill://.kiro/skills/qa-verify/SKILL.md"
   ],
   "hooks": {
     "agentSpawn": [
@@ -144,5 +141,5 @@
   "includeMcpJson": true,
   "model": "claude-sonnet-4.6",
   "keyboardShortcut": "ctrl+4",
-  "welcomeMessage": "QA sẵn sàng. Dùng /s5 {ticket_id} {feature-slug} để bắt đầu kiểm thử."
+  "welcomeMessage": "QA s\u1eb5n s\u00e0ng. D\u00f9ng /s5 {ticket_id} {feature-slug} \u0111\u1ec3 b\u1eaft \u0111\u1ea7u ki\u1ec3m th\u1eed."
 }

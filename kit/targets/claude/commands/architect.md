@@ -31,7 +31,7 @@ Request: **$ARGUMENTS**
 
 ## Not a gate
 
-Runs ONE role; does **not** run `pipeline-guard.mjs`, the `cross-artifact-audit` (0 CRITICAL) gate
+Runs ONE role; does **not** run `pipeline-guard.mjs`, the `design-audit` (0 CRITICAL) gate
 audit, or advance `_state.json.gates`. To gate S3 → S4 the user runs `/sdlc-full … approve`. Say so
 when relaying — the DESIGN REVIEW gate is still pending.
 

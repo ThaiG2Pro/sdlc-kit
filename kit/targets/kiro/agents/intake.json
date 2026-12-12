@@ -1,6 +1,6 @@
 {
   "name": "intake",
-  "description": "Ticket Intake — pulls a Redmine ticket (description, status, attachments) + the Figma UI it links to, normalizes them into docs/extra-docs/<ticket_id>-<slug>/ (intake.md + figma-urls.txt + images + one ui/<screen>.md per UI screen), and reports an intake summary. Run BEFORE the SDLC pipeline (feature/cr/bugfix) so the analyst has a complete, wired input package and the developer has a per-screen UI build target. Trigger: /intake <slug> <ticket-id>. Keywords: intake, redmine, figma, ticket, ui, chuẩn bị tài liệu.",
+  "description": "Ticket Intake \u2014 pulls a Redmine ticket (description, status, attachments) + the Figma UI it links to, normalizes them into docs/extra-docs/<ticket_id>-<slug>/ (intake.md + figma-urls.txt + images + one ui/<screen>.md per UI screen), and reports an intake summary. Run BEFORE the SDLC pipeline (feature/cr/bugfix) so the analyst has a complete, wired input package and the developer has a per-screen UI build target. Trigger: /intake <slug> <ticket-id>. Keywords: intake, redmine, figma, ticket, ui, chu\u1ea9n b\u1ecb t\u00e0i li\u1ec7u.",
   "prompt": "file://./intake.md",
   "tools": [
     "read",
@@ -58,5 +58,5 @@
   "includeMcpJson": true,
   "model": "claude-opus-4.8",
   "keyboardShortcut": "ctrl+6",
-  "welcomeMessage": "Intake. Tôi sẽ kéo Redmine ticket + Figma UI về docs/extra-docs/<ticket_id>-<slug>/ và chuẩn hóa thành tài liệu cho analyst. Dùng: /intake <slug> <ticket-id>."
+  "welcomeMessage": "Intake. T\u00f4i s\u1ebd k\u00e9o Redmine ticket + Figma UI v\u1ec1 docs/extra-docs/<ticket_id>-<slug>/ v\u00e0 chu\u1ea9n h\u00f3a th\u00e0nh t\u00e0i li\u1ec7u cho analyst. D\u00f9ng: /intake <slug> <ticket-id>."
 }

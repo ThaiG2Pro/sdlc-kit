@@ -1,6 +1,6 @@
 {
   "name": "developer",
-  "description": "SDLC S4 (Build) + S6 (Release Prep). Code gen theo design, unit tests ≥80%, self-review, release checklist. Drives OpenSpec change workspaces. Trigger: /s4, /s6",
+  "description": "SDLC S4 (Build) + S6 (Release Prep). Code gen theo design, unit tests \u226580%, self-review, release checklist. Drives OpenSpec change workspaces. Trigger: /s4, /s6",
   "prompt": "file://./developer.md",
   "tools": [
     "read",
@@ -89,16 +89,6 @@
     }
   },
   "resources": [
-    "skill://.kiro/skills/verification-loop/SKILL.md",
-    "skill://.kiro/skills/commit-message-helper/SKILL.md",
-    "skill://.kiro/skills/security-review/SKILL.md",
-    "skill://.kiro/skills/test-generator/SKILL.md",
-    "skill://.kiro/skills/coding-standards/SKILL.md",
-    "skill://.kiro/skills/deployment-patterns/SKILL.md",
-    "skill://.kiro/skills/sonar-local/SKILL.md",
-    "skill://.kiro/skills/search-first/SKILL.md",
-    "skill://.kiro/skills/api-documentation-checker/SKILL.md",
-    "skill://.kiro/skills/agentic-engineering/SKILL.md",
     {
       "type": "knowledgeBase",
       "source": "file://./.kiro/steering",
@@ -161,7 +151,8 @@
       "name": "LegacyRef",
       "indexType": "best",
       "autoUpdate": false
-    }
+    },
+    "skill://.kiro/skills/build-verify/SKILL.md"
   ],
   "hooks": {
     "agentSpawn": [
@@ -198,5 +189,5 @@
   "includeMcpJson": true,
   "model": "claude-sonnet-4.6",
   "keyboardShortcut": "ctrl+3",
-  "welcomeMessage": "Developer sẵn sàng. Dùng /s4 {ticket_id} {feature-slug} để bắt đầu build."
+  "welcomeMessage": "Developer s\u1eb5n s\u00e0ng. D\u00f9ng /s4 {ticket_id} {feature-slug} \u0111\u1ec3 b\u1eaft \u0111\u1ea7u build."
 }

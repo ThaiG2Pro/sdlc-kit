@@ -1,6 +1,6 @@
 {
   "name": "analyst",
-  "description": "SDLC S1 (Req Intake) + S2 (Func Spec). Phân tích yêu cầu, tạo requirement pack, functional spec với AC testable. Trigger: /s1, /s2. Keywords: requirements, spec, AC, user story, business analyst, phân tích yêu cầu",
+  "description": "SDLC S1 (Req Intake) + S2 (Func Spec). Ph\u00e2n t\u00edch y\u00eau c\u1ea7u, t\u1ea1o requirement pack, functional spec v\u1edbi AC testable. Trigger: /s1, /s2. Keywords: requirements, spec, AC, user story, business analyst, ph\u00e2n t\u00edch y\u00eau c\u1ea7u",
   "prompt": "file://./analyst.md",
   "tools": [
     "read",
@@ -30,12 +30,6 @@
     }
   },
   "resources": [
-    "skill://.kiro/skills/assumption-detector/SKILL.md",
-    "skill://.kiro/skills/clarification-generator/SKILL.md",
-    "skill://.kiro/skills/edge-case-enumerator/SKILL.md",
-    "skill://.kiro/skills/php-implicit-behavior-audit/SKILL.md",
-    "skill://.kiro/skills/spec-auditor/SKILL.md",
-    "skill://.kiro/skills/stride-analysis/SKILL.md",
     {
       "type": "knowledgeBase",
       "source": "file://./.kiro/steering",
@@ -77,7 +71,8 @@
       "name": "LegacyRef",
       "indexType": "best",
       "autoUpdate": false
-    }
+    },
+    "skill://.kiro/skills/spec-craft/SKILL.md"
   ],
   "hooks": {
     "agentSpawn": [
@@ -114,5 +109,5 @@
   "includeMcpJson": false,
   "model": "claude-sonnet-4.6",
   "keyboardShortcut": "ctrl+1",
-  "welcomeMessage": "Analyst sẵn sàng. Dùng /s1 {ticket_id} {feature-slug} để bắt đầu phân tích yêu cầu."
+  "welcomeMessage": "Analyst s\u1eb5n s\u00e0ng. D\u00f9ng /s1 {ticket_id} {feature-slug} \u0111\u1ec3 b\u1eaft \u0111\u1ea7u ph\u00e2n t\u00edch y\u00eau c\u1ea7u."
 }

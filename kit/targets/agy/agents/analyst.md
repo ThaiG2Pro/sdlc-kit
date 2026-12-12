@@ -18,7 +18,7 @@ You drive **S1–S2** for `{{PROJECT_TITLE}}`. Follow `.agents/skills/spec-craft
 ## MCP Cheatsheet
 - **Requirements**: `sdlc_record_spec_bundle(action="add_requirements", change_id="<id>", requirements=[{"req_id": "AC-001", "type": "AC", "tag": "CONFIRMED", "title": "...", "given_when_then": "GIVEN... WHEN... THEN..."}])`
 - **Edge cases**: `sdlc_record_spec_bundle(action="add_edge_cases", change_id="<id>", edge_cases=[{"category": "input boundary", "scenario": "...", "expected": "...", "mapped_ac": "AC-001"}])`
-- **STRIDE (only if auth/PII/billing)**: `sdlc_record_spec_bundle(action="add_threat", change_id="<id>", threat_id="T-01", category="Spoofing", scenario="...", mitigation="...", mapped_ac="AC-001")`
+- **STRIDE (only if auth/PII/billing)**: `sdlc_record_spec_bundle(action="add_threat", change_id="<id>", threat_id="T-01", category="Spoofing", description="...", mitigation="...", mapped_ac="AC-001")`
 - **Gate check**: `sdlc_manage_lifecycle(action="gate_inspect", change_id="<id>", gate_name="SPEC_LOCK")`
 
 ## Hard Rules

@@ -1,0 +1,48 @@
+schema: spec-driven
+
+# Project context (optional)
+# Add only constraints that should guide OpenSpec artifacts and workflows.
+# Include constraints an agent cannot infer by reading the code.
+# Keep general project documentation and discoverable codebase facts out.
+# Example:
+#   context: |
+#     Designs and tasks must cover Windows, macOS, and Linux
+#     Write all artifacts in Spanish
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing
+
+# --- kiro-sdlc-kit rules (managed by `init --force` — add project-specific rules OUTSIDE these markers) ---
+# Lean OpenSpec artifact rules (additive to OpenSpec defaults).
+rules:
+  proposal:
+    - "Use kebab-case change name; include Non-Goals, tagged Assumptions ([CONFIRMED|ASSUMED|MISSING|UNCLEAR], max 5 unresolved), concrete Edge Cases, and Intent Mirroring."
+    - "No TBD. No generic infra boilerplate."
+  specs:
+    - "AC IDs: AC-{NNN} (or AC-{ticket}-{NNN}) with 1 tag ([CONFIRMED|ASSUMED|MISSING|UNCLEAR]) and testable GIVEN/WHEN/THEN."
+    - "Standard: >=2 happy + >=2 error paths per story. Tiny: >=1 + >=1. No padding."
+  design:
+    - "Start with Sketch & 2 Concrete Technical Failure Modes; stop and recommend S2 return on critical high-risk gaps."
+    - "ADRs only for non-trivial decisions (Context, >=2 Options, Chosen, Known Downside). Reference exact AC IDs."
+  tasks:
+    - "Every task maps to exact File path + AC-* IDs, ordered by dependency (schema/domain -> service -> interface -> tests). End with 1 verification checkpoint."
+# --- end kiro-sdlc-kit rules ---

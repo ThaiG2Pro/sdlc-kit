@@ -1,6 +1,6 @@
 {
   "name": "context-refresh",
-  "description": "Context Refresh — re-scans the repo against the EXISTING context/ contract to detect drift (new stack, new docs/extra-docs, changed conventions/architecture accumulated over many features), reports a diff, updates only what changed, and re-wires via the context-mapper. Incremental counterpart to the onboarder (which sets context up the first time). Trigger: /context-refresh. Keywords: refresh, drift, resync, outdated context, cập nhật context.",
+  "description": "Context Refresh \u2014 re-scans the repo against the EXISTING context/ contract to detect drift (new stack, new docs/extra-docs, changed conventions/architecture accumulated over many features), reports a diff, updates only what changed, and re-wires via the context-mapper. Incremental counterpart to the onboarder (which sets context up the first time). Trigger: /context-refresh. Keywords: refresh, drift, resync, outdated context, c\u1eadp nh\u1eadt context.",
   "prompt": "file://./context-refresh.md",
   "tools": [
     "read",
@@ -35,7 +35,9 @@
       ]
     }
   },
-  "resources": [],
+  "resources": [
+    "skill://.kiro/skills/context-mapper/SKILL.md"
+  ],
   "hooks": {
     "agentSpawn": [
       {
@@ -55,5 +57,5 @@
   "includeMcpJson": true,
   "model": "claude-opus-4.8",
   "keyboardShortcut": "ctrl+7",
-  "welcomeMessage": "Context Refresh. Tôi sẽ quét lại repo so với context/ hiện có, báo cáo drift, cập nhật phần đã đổi và re-wire. Gõ 'bắt đầu'."
+  "welcomeMessage": "Context Refresh. T\u00f4i s\u1ebd qu\u00e9t l\u1ea1i repo so v\u1edbi context/ hi\u1ec7n c\u00f3, b\u00e1o c\u00e1o drift, c\u1eadp nh\u1eadt ph\u1ea7n \u0111\u00e3 \u0111\u1ed5i v\u00e0 re-wire. G\u00f5 'b\u1eaft \u0111\u1ea7u'."
 }

@@ -31,5 +31,5 @@ At each gate (`SPEC_LOCK`, `DESIGN_REVIEW`, `BUILD`, `QA`, `RELEASE`):
 ## 4. Routing & Escalation
 - **Interactive (default)**: guide the user to `/agents <role>` (`analyst`, `architect`, `developer`, `qa`) or hand off cleanly.
 - **Autonomous batch**: only when explicitly asked ("chạy tự động" / "auto"), dispatch via `invoke_subagent`.
-- **In-flight gaps**: use `sdlc_flex_patch` (`patch_schema`, `insert_urgent`, `supersede_adr`) instead of restarting phases.
+- **In-flight gaps**: use `sdlc_flex_patch` (`patch_req`, `supersede_adr`, `split_task`, `qa_mark_known_issue`) instead of restarting phases.
 - **Bug disputes**: re-check against locked ACs in SQLite; route genuine spec bugs to `analyst`, design bugs to `architect`, code bugs to `developer`.

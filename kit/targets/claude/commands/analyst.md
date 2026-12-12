@@ -33,7 +33,7 @@ Request: **$ARGUMENTS**
 
 ## Not a gate
 
-This runs ONE role; it does **not** run `pipeline-guard.mjs`, the `spec-auditor` gate audit, or
+This runs ONE role; it does **not** run `pipeline-guard.mjs`, the `spec-craft` gate audit, or
 advance `_state.json.gates`. To gate S2 and proceed to S3, the user runs `/sdlc-full … approve`
 (which re-audits). Mention this when you relay the result so the user knows the SPEC LOCK gate is
 still pending.

@@ -100,7 +100,11 @@ TOOLS = [
                 "scope": {"type": "string", "default": "standard", "description": "S2 scope (standard or tiny)."},
                 "question": {"type": "string", "description": "Question text for clarification."},
                 "answer": {"type": "string", "description": "Proposed guess or answer."},
-                "threat_id": {"type": "string", "description": "STRIDE threat ID."}
+                "threat_id": {"type": "string", "description": "STRIDE threat ID."},
+                "category": {"type": "string", "description": "STRIDE category (Spoofing, Tampering, Repudiation, Information Disclosure, Denial of Service, Elevation of Privilege)."},
+                "description": {"type": "string", "description": "Concrete threat scenario description."},
+                "mitigation": {"type": "string", "description": "Mitigation strategy for the threat."},
+                "mapped_ac": {"type": "string", "description": "Optional mapped AC ID (e.g. AC-001)."}
             },
             "required": ["action", "change_id"]
         }
@@ -304,7 +308,7 @@ def dispatch_tool(name: str, args: Dict[str, Any]) -> Any:
                     threat_id=args.get("threat_id", "T-01"),
                     change_id=change_id,
                     category=args.get("category", "Spoofing"),
-                    description=args.get("description", args.get("desc", "Security threat")),
+                    description=args.get("description", args.get("scenario", args.get("desc", "Security threat"))),
                     mitigation_strategy=args.get("mitigation", args.get("mitigation_strategy", "Mitigation")),
                     mapped_ac_id=args.get("mapped_ac_id", args.get("mapped_ac"))
                 )

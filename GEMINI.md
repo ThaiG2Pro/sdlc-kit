@@ -14,11 +14,11 @@ Lean, high-velocity SDLC harness backed by the **SQLite Context Engine** (MCP `s
 
 ## 3. MCP Tools (7 Chunky Tools)
 1. `sdlc_manage_lifecycle` — init, status, list, transition (`S1`–`S6`), `gate_inspect`, `gate_pass`.
-2. `sdlc_record_spec_bundle` — batch insert ACs, edge cases, STRIDE threats, ADRs, schemas, endpoints.
+2. `sdlc_record_spec_bundle` — batch insert ACs, edge cases, clarifications, STRIDE threats, `commit_spec_lock`.
 3. `sdlc_get_work_context` — active task + mapped ACs + ADRs + schemas in 1 call.
-4. `sdlc_submit_task_result` — mark task complete with test command & exit 0 proof.
-5. `sdlc_audit_and_verify` — QA audit context, batch test scenarios/results, bug reports.
-6. `sdlc_flex_patch` — in-flight hot-patches (`patch_schema`, `insert_urgent`, `supersede_adr`).
+4. `sdlc_submit_task_result` — `start`, `complete` (with `test_cmd` & `exit_code=0`), or `list` tasks.
+5. `sdlc_audit_and_verify` — QA audit context, batch test scenarios/runs, bug reports, GO/NO_GO verdict.
+6. `sdlc_flex_patch` — in-flight hot-patches (`patch_req`, `supersede_adr`, `split_task`, `preview_impact`, `qa_mark_known_issue`).
 7. `sdlc_inspect_query` — FTS5 search (`search_knowledge`, `search_decisions`), table inspect, `safe_sql`.
 
 ## 4. Surgical Context Reads (by Role)

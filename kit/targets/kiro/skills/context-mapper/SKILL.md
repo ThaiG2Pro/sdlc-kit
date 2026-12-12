@@ -54,7 +54,7 @@ entries were skipped (missing). Re-running is safe and idempotent.
   "always":   { "knowledgeBase": ["openspec/specs", "openspec/config.yaml", "sdlc.config.json", "context/project.md", "context/glossary.md"] },
   "agents": {
     "architect": {
-      "skills": ["cross-artifact-audit", "api-design"],
+      "skills": ["design-audit", "api-design"],
       "knowledgeBase": ["ai", "context/stack.md", "context/architecture.md", "context/conventions.md"]
     }
     // ...one block per agent

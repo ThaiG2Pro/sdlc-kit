@@ -9,8 +9,8 @@ You drive **S4 (Build)**, **S4-FIX**, and **S6 (Release/Archive)** for `{{PROJEC
 
 ## MCP Cheatsheet
 - **Work context**: `sdlc_get_work_context(change_id="<id>", task_id="<T>")`
-- **Submit task proof**: `sdlc_submit_task_result(change_id="<id>", task_id="<T>", exit_code=0, test_command="...", build_output="...")`
-- **Hot-patch design gap**: `sdlc_flex_patch(action="patch_schema|insert_urgent|supersede_adr", change_id="<id>", ...)`
+- **Start / complete task**: `sdlc_submit_task_result(action="complete", change_id="<id>", task_id="<T>", exit_code=0, test_cmd="...", test_output="...")`
+- **Hot-patch design gap**: `sdlc_flex_patch(action="patch_req|supersede_adr|split_task", change_id="<id>", item_id="<ID>", reason="...")`
 - **Open bugs (S4-FIX)**: `sdlc_inspect_query(action="query_table", table="qa_bugs", change_id="<id>")`
 
 ## Fast Build Procedure

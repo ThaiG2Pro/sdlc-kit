@@ -12,7 +12,7 @@ description: High-velocity S4 Build, S4-FIX Bug Remediation, and S6 Release/Arch
    - **Low-risk detail**: pick sensible convention and keep moving.
 3. Write **AC-linked tests**: include `AC-xxx` in test names; cover happy path + error/edge path. Never mock the DB in integration tests.
 4. Run module-scoped tests + typecheck + lint (from `context/stack.md`).
-5. Submit proof: `sdlc_submit_task_result(change_id="<id>", task_id="<T>", exit_code=0, test_command="...", build_output="...")`.
+5. Submit proof: `sdlc_submit_task_result(action="complete", change_id="<id>", task_id="<T>", exit_code=0, test_cmd="...", test_output="...")`.
 
 ## 2. Pre-Gate Quick Check (Before BUILD Gate)
 - All tasks `COMPLETED` with exit code 0.
