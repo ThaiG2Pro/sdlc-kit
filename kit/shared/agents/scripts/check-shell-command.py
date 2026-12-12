@@ -50,7 +50,8 @@ import sys
 # session (unrestricted — the SDLC orchestrator now runs as the named `sdlc-full`/`sdlc-fast` agent,
 # not the bare main session). On Kiro the actor always arrives via argv[1], so a missing actor is a
 # misconfiguration → fail closed (restricted).
-IS_CLAUDE_HOST = "/.claude/" in os.path.abspath(__file__).replace("\\", "/")
+_SCRIPT_NORM = os.path.abspath(__file__).replace("\\", "/")
+IS_CLAUDE_HOST = "/.claude/" in _SCRIPT_NORM or "/.agents/" in _SCRIPT_NORM
 
 # Harmless redirections that do NOT touch project files — stripped before the write-redirect check.
 _DEVNULL = re.compile(r"""(?:\d*|&)>>?\s*/dev/null""")          # 2>/dev/null, >/dev/null, &>/dev/null

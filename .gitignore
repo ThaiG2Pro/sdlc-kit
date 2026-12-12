@@ -16,6 +16,7 @@ __pycache__/
 .kiro/*
 !.kiro/specs/
 .agents/
+.sdlc/
 /sdlc.config.json
 /pipelines.json
 memory/*/_index.md

@@ -102,7 +102,8 @@ def project_extra_paths(actor):
 # .kiro/agents/<role>.json from a dual-target install must NOT win. (Both the JSON allow-lists and
 # the built-in policy now name ROOT paths only — context/**, memory/**, openspec/** — never a
 # platform-prefixed path, since the shared workspace lives once at the root with no symlink.)
-IS_CLAUDE_HOST = "/.claude/" in _SCRIPT.replace("\\", "/")
+_SCRIPT_NORM = _SCRIPT.replace("\\", "/")
+IS_CLAUDE_HOST = "/.claude/" in _SCRIPT_NORM or "/.agents/" in _SCRIPT_NORM
 
 # --- Built-in role policy (mirror of the Kiro agent JSON allowedPaths). Authoritative on the
 #     Claude host; on Kiro the agent's own JSON wins via load_allowed_paths(). Every shared

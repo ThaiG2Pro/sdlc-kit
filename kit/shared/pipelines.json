@@ -1,95 +1,27 @@
 {
-  "$note": "Work-type pipelines (declarative). The orchestrator reads this: parse `sdlc <type> <slug>` (default type=feature), then run the type's `phases` IN ORDER, using each phase's agent + gate from the shared catalogs below. Phases, gates, and OpenSpec lifecycle are defined ONCE (reused by every type); each type only references them + sets delta mode and overrides. Edit per project to tune which phases a type runs.",
-
-  "lifecycle": {
-    "start":     "openspec new change \"<change-name>\"",
-    "implement": "/opsx:apply   (or the openspec-apply skill — loops tasks.md checkboxes)",
-    "validate":  "openspec change validate \"<change-name>\"",
-    "archive":   "openspec archive \"<change-name>\"   (merges spec deltas into openspec/specs/)"
-  },
-
+  "$note": "Declarative work-type pipelines (lean defaults for fast delivery).",
   "phaseCatalog": {
-    "S1": { "agent": "analyst",   "produces": "proposal.md + initial spec deltas" },
-    "S2": { "agent": "analyst",   "produces": "AC scenarios + Early Risk Flags + stride", "gate": "SPEC_LOCK" },
-    "S3": { "agent": "architect", "produces": "design.md + tasks.md (+ openapi.yaml)",     "gate": "DESIGN_REVIEW" },
-    "S4": { "agent": "developer", "produces": "implementation via /opsx:apply + dev-test-report.md", "gate": "BUILD" },
-    "S5": { "agent": "qa",        "produces": "qa-report.md + GO/NO-GO",                    "gate": "QA" },
-    "S6": { "agent": "developer", "produces": "openspec archive + release.md",             "gate": "RELEASE" }
+    "S1": { "agent": "analyst",   "produces": "intake + assumptions + scope" },
+    "S2": { "agent": "analyst",   "produces": "ACs + edge cases + conditional STRIDE", "gate": "SPEC_LOCK" },
+    "S3": { "agent": "architect", "produces": "ADRs + schemas/endpoints + task graph", "gate": "DESIGN_REVIEW" },
+    "S4": { "agent": "developer", "produces": "product code + AC-linked tests",        "gate": "BUILD" },
+    "S5": { "agent": "qa",        "produces": "verification matrix + bugs + GO/NO-GO", "gate": "QA" },
+    "S6": { "agent": "developer", "produces": "release notes + archive",               "gate": "RELEASE" }
   },
-
   "gateCatalog": {
-    "SPEC_LOCK":     "spec-auditor PASS  AND  openspec change validate passes",
-    "DESIGN_REVIEW": "cross-artifact-audit 0 CRITICAL  AND  openspec change validate passes",
-    "BUILD":         "tests green + coverage/sonar per sdlc.config.json",
-    "QA":            "0 Critical/High bugs open; all ACs verified",
-    "RELEASE":       "migration reviewed + rollback plan documented in release.md (archive runs here, BEFORE real promotion/deploy — the 30-min-stable check happens afterward, out-of-band, tracked via _state.json.deploy_status, not gated)"
+    "SPEC_LOCK":     "0 unresolved high-risk clarifications; ACs testable; Intent Mirroring confirmed",
+    "DESIGN_REVIEW": "100% AC->Task coverage; schemas/endpoints consistent; 0 critical spec gaps",
+    "BUILD":         "All tasks COMPLETED with exit 0; lint/typecheck/tests green",
+    "QA":            "0 open CRITICAL/HIGH bugs; all CONFIRMED ACs verified",
+    "RELEASE":       "Migration & rollback checked; change archived"
   },
-
-  "$rigor": "Each type carries a `rigor` field = the FLOOR the orchestrator may resolve to. 'full' = eligible for the convergence loop + .xlsx test cases (heavy, slow — for important / business-logic-tight work). 'lite' = single-pass audits + markdown test cases (fast — small features, bugfix, hotfix). 'lite' is a HARD floor: a type marked lite never runs full, even if sdlc.config gates.convergence=always. Resolution order (orchestrator): (1) runtime flag --rigor=full|lite on the sdlc command; (2) this type floor (lite types stay lite); (3) sdlc.config gates.convergence: always→full, never→lite, auto→ASK the user once at kickoff (full vs lite). The chosen rigor is persisted to _state.json.rigor so later sessions don't re-ask.",
-
-  "$scope": "Per-change axis, INDEPENDENT of `type`/`rigor`: `_state.json.scope` = 'tiny' | 'standard' (default 'standard' when unset — never assumed tiny). Resolved progressively, no kickoff question — analyst sets it at S2 from real evidence (single capability, <=3 ACs, no new entity/schema/integration, nothing security-sensitive → tiny); developer sets it at S4 start for bugfix/hotfix (no S1/S2 to size it); architect MAY escalate tiny->standard at S3 if the sketch reveals real complexity, never the reverse. See sdlc-orchestration-core SKILL.md §Scope. Shrinks how much a phase that DOES run WRITES (condensed design.md sections, index-first memory reads, affected-tests-only at intermediate checkpoints) — it NEVER skips a phase/gate/artifact; that is `type`'s job (below).",
-
-  "rigorEligible": ["feature", "rebuild", "cr"],
-
   "types": {
-    "feature": {
-      "desc": "Full greenfield/new-capability pipeline.",
-      "deltaMode": "ADDED",
-      "rigor": "full",
-      "phases": ["S1", "S2", "S3", "S4", "S5", "S6"]
-    },
-    "rebuild": {
-      "desc": "Re-implement existing behavior. Like feature, but read the existing source for parity first.",
-      "deltaMode": "ADDED",
-      "rigor": "full",
-      "phases": ["S1", "S2", "S3", "S4", "S5", "S6"],
-      "prereq": "context-read existing source before S1"
-    },
-    "cr": {
-      "desc": "Change request to an existing capability. Spec delta uses MODIFIED requirements.",
-      "deltaMode": "MODIFIED",
-      "rigor": "full",
-      "phases": ["S1", "S2", "S3", "S4", "S5", "S6"],
-      "optionalPhases": ["S3"],
-      "note": "S3 only if the change alters design; otherwise skip straight to S4."
-    },
-    "bugfix": {
-      "desc": "Fast-track: clear root cause, no design change. Skip S1-S3.",
-      "deltaMode": "ADDED",
-      "rigor": "lite",
-      "phases": ["S4", "S5", "S6"],
-      "gateOverrides": { "S5": "regression-only (retest + regression scope; no full test design)" },
-      "note": "Orchestrator creates the isolation branch/worktree (git.isolation) before S4 — e.g. `bugfix/<ticket>-<slug>`. Still `openspec new change` with a short proposal + a spec delta ONLY if behavior changes. Escalate to full feature if scope grows."
-    },
-    "hotfix": {
-      "desc": "Emergency production fix. Minimal build + smoke test, deploy fast.",
-      "deltaMode": "ADDED",
-      "rigor": "lite",
-      "phases": ["S4", "S6"],
-      "gateOverrides": {
-        "S4": "minimal — fix + a regression test for the incident only",
-        "S6": "deploy + mandatory post-deploy verification"
-      },
-      "note": "Orchestrator creates the isolation branch/worktree (git.isolation) before S4 — `hotfix/<ticket>-<slug>`. Backfill spec delta + S5 retroactively after the incident if behavior changed."
-    },
-    "spike": {
-      "desc": "Research/exploration — produces a decision doc, not code. Use when 'should we build X?' is still open.",
-      "deltaMode": "ADDED",
-      "rigor": "lite",
-      "phases": ["S1", "S2"],
-      "gateOverrides": { "S2": "decision-doc.md complete + recommendation clear (GO build / NO-GO / defer); no code artifacts required" },
-      "note": "Output: proposal.md + decision-doc.md (replaces design.md — write it as: Problem, Options Considered, Decision, Consequences). No S3 onwards. Escalate to `feature` if the spike concludes GO."
-    },
-    "tech-debt": {
-      "desc": "Refactor or cleanup — zero behavior change. S3 confirms scope before any code is touched.",
-      "deltaMode": "MODIFIED",
-      "rigor": "lite",
-      "phases": ["S3", "S4", "S5", "S6"],
-      "gateOverrides": {
-        "S3": "design.md MUST contain a 'Zero-Behavior-Change Confirmation' section listing what will NOT change; no new ACs introduced",
-        "S5": "regression-only: retest affected area + run full suite; no new test scenarios, no test design phase"
-      },
-      "note": "No S1/S2 — the behavior is already specified in the living spec. S3 MUST confirm zero-behavior-change before S4 starts. If behavior must change to fix a design flaw, escalate to `cr`."
-    }
+    "feature":   { "desc": "New capability (full S1->S6)",          "deltaMode": "ADDED",    "rigor": "lite", "phases": ["S1", "S2", "S3", "S4", "S5", "S6"] },
+    "rebuild":   { "desc": "Re-implement existing behavior",        "deltaMode": "ADDED",    "rigor": "lite", "phases": ["S1", "S2", "S3", "S4", "S5", "S6"] },
+    "cr":        { "desc": "Change request (S3 optional)",          "deltaMode": "MODIFIED", "rigor": "lite", "phases": ["S1", "S2", "S3", "S4", "S5", "S6"], "optionalPhases": ["S3"] },
+    "bugfix":    { "desc": "Fast-track fix (skip S1-S3)",           "deltaMode": "ADDED",    "rigor": "lite", "phases": ["S4", "S5", "S6"] },
+    "hotfix":    { "desc": "Emergency production fix (S4 + S6)",    "deltaMode": "ADDED",    "rigor": "lite", "phases": ["S4", "S6"] },
+    "spike":     { "desc": "Research/decision doc (no code)",       "deltaMode": "ADDED",    "rigor": "lite", "phases": ["S1", "S2"] },
+    "tech-debt": { "desc": "Refactor with zero behavior change",    "deltaMode": "MODIFIED", "rigor": "lite", "phases": ["S3", "S4", "S5", "S6"] }
   }
 }

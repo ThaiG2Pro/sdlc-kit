@@ -253,7 +253,11 @@ function buildSrcMap(platform) {
   const srcMap = new Map();
   for (const rel of walk(SHARED_SRC)) if (!shared(rel)) srcMap.set(rel, join(SHARED_SRC, rel));
   const overlay = join(TARGETS_SRC, platform);
-  for (const rel of walk(overlay)) if (!shared(rel)) srcMap.set(rel, join(overlay, rel));
+  for (const rel of walk(overlay)) {
+    if (shared(rel)) continue;
+    if (platform === 'agy' && rel === 'GEMINI.md') continue; // emitted once at root ./GEMINI.md
+    srcMap.set(rel, join(overlay, rel));
+  }
   return srcMap;
 }
 
@@ -875,7 +879,7 @@ function printNextSteps(targets, hasOpenspec) {
     log('     • MCP Integration: configure ~/.gemini/config/mcp_config.json to point to bin/sdlc-mcp');
     log('     • Fast CLI: bin/sdlc-ctx change init · bin/sdlc-ctx task inspect-work-context');
     log('     • Subagents (.agents/agents/): analyst · architect · developer · qa · onboarder · intake');
-    log('     • Progressive Skills (.agents/skills/): 24 SDLC skills automatically available on-demand');
+    log('     • Progressive Skills (.agents/skills/): 6 lean SDLC skills automatically available on-demand');
     log('     • Interactive Gates: orchestrator prompts via ask_question at SPEC LOCK, ARCH LOCK, BUILD, QA');
   }
   log('   • Start work: drive the OpenSpec lifecycle (propose → apply → archive) in openspec/changes/.');

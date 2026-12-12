@@ -38,8 +38,8 @@ if [ -z "$ENGINE_CLI" ]; then
   exit 1
 fi
 
-if [ -z "$SDLC_DB_PATH" ]; then
-  export SDLC_DB_PATH="$REPO_ROOT/.sdlc/session.db"
-fi
+# Do NOT hardcode SDLC_DB_PATH here: engine/db.py dynamically resolves
+# <worktree_root>/.sdlc/branches/<branch>.db from the active workspace ($PWD)
+# so multiple branches, worktrees, and repos never collide.
 
 exec "$PY_BIN" -S "$ENGINE_CLI" "$@"

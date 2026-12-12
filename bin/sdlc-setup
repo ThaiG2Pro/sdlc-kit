@@ -13,6 +13,7 @@ import json
 import sqlite3
 import shutil
 import subprocess
+from typing import Optional
 
 GREEN = "\033[92m"
 YELLOW = "\033[93m"
@@ -111,13 +112,15 @@ def init_engine():
         sys.path.insert(0, engine_dir)
 
     try:
-        from db import init_db
-        conn = init_db(SESSION_DB)
+        from db import init_db, resolve_db_path
+        db_target = resolve_db_path(cwd=REPO_ROOT)
+        conn = init_db(db_target)
         cursor = conn.cursor()
         cursor.execute("SELECT count(*) FROM sqlite_master WHERE type='table';")
         count = cursor.fetchone()[0]
         conn.close()
-        log_ok(f"Database initialized: .sdlc/session.db ({count} tables & FTS5 indexes)")
+        rel_db = os.path.relpath(db_target, REPO_ROOT)
+        log_ok(f"Database initialized: {rel_db} ({count} tables & FTS5 indexes)")
     except Exception as e:
         log_err(f"Failed to initialize context engine: {e}")
         sys.exit(1)
@@ -141,10 +144,7 @@ def configure_mcp():
         mcp_servers = config_data.get("mcpServers", {})
         mcp_servers["sdlc-context"] = {
             "command": MCP_BIN,
-            "args": [],
-            "env": {
-                "SDLC_DB_PATH": SESSION_DB
-            }
+            "args": []
         }
         config_data["mcpServers"] = mcp_servers
 
@@ -170,8 +170,7 @@ def configure_mcp():
                 c_servers = cdata.get("mcpServers", {})
                 c_servers["sdlc-context"] = {
                     "command": MCP_BIN,
-                    "args": [],
-                    "env": {"SDLC_DB_PATH": SESSION_DB}
+                    "args": []
                 }
                 cdata["mcpServers"] = c_servers
                 with open(cp, "w", encoding="utf-8") as f:
@@ -187,10 +186,7 @@ def configure_mcp():
         "mcpServers": {
             "sdlc-context": {
                 "command": MCP_BIN,
-                "args": [],
-                "env": {
-                    "SDLC_DB_PATH": SESSION_DB
-                }
+                "args": []
             }
         }
     }

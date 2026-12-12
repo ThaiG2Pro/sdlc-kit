@@ -1,53 +1,20 @@
 {
-  "$schema-note": "Declarative context→agent mapping. The mapper (bin/lib/context-map.mjs) reads this and (re)writes the `resources` array of each .kiro/agents/<agent>.json. Shared-root entries (context/*, openspec, sdlc.config.json, pipelines.json) resolve to the project root (file://./<entry>, no symlink); platform-local entries (steering, ai) resolve under .kiro/ (file://./.kiro/<entry>). extraDocs are project-root-relative. Any path is SKIPPED if it does not exist — so the kit never produces a broken reference. Edit this file (or let the onboarder agent edit it), then run the mapper.",
-
-  "$cost-note": "knowledgeBase entries are RAG-indexed (indexType: best), so a broad source costs retrieval noise, not fixed per-spawn tokens — but noise is worse than cost: a chunk from an ARCHIVED change reads as current spec. So the openspec kb is scoped to `openspec/specs` (the living capability specs) + `openspec/config.yaml`; `openspec/changes/**` is NEVER indexed — a role reads the ACTIVE change by explicit path (every role prompt already names it). `steering` is not listed here either: Kiro auto-includes .kiro/steering/*.md by front-matter `inclusion`, so indexing it too would double-count it.",
-
+  "$schema-note": "Declarative context->agent mapping for Kiro. Re-run `node .kiro/tools/context-map.mjs` after edits.",
   "always": {
     "knowledgeBase": ["openspec/specs", "openspec/config.yaml", "sdlc.config.json", "context/project.md", "context/glossary.md"]
   },
-
   "agents": {
-    "sdlc-full": {
-      "skills": ["sdlc-orchestration-core", "spec-auditor", "cross-artifact-audit", "sprint-retro"],
-      "knowledgeBase": ["context/conventions.md", "pipelines.json"]
-    },
-    "sdlc-fast": {
-      "skills": ["sdlc-orchestration-core", "sprint-retro"],
-      "knowledgeBase": ["context/conventions.md", "pipelines.json"]
-    },
-    "analyst": {
-      "skills": ["assumption-detector", "clarification-generator", "edge-case-enumerator", "php-implicit-behavior-audit", "spec-auditor", "stride-analysis"],
-      "knowledgeBase": ["context/conventions.md", "context/legacy-ref.md"]
-    },
-    "architect": {
-      "skills": ["cross-artifact-audit", "api-design", "stride-analysis", "search-first"],
-      "knowledgeBase": ["ai", "context/stack.md", "context/architecture.md", "context/conventions.md", "context/legacy-ref.md"]
-    },
-    "developer": {
-      "skills": ["verification-loop", "commit-message-helper", "security-review", "test-generator", "coding-standards", "deployment-patterns", "release-and-fix", "sonar-local", "search-first", "api-documentation-checker", "agentic-engineering"],
-      "knowledgeBase": ["ai", "context/stack.md", "context/architecture.md", "context/conventions.md", "context/legacy-ref.md"]
-    },
-    "qa": {
-      "skills": ["qa-test-design", "qa-analysis", "qa-execution", "security-audit"],
-      "knowledgeBase": ["ai", "context/conventions.md", "context/stack.md", "context/legacy-ref.md"]
-    },
-    "onboarder": {
-      "skills": ["context-mapper"],
-      "knowledgeBase": []
-    },
-    "context-refresh": {
-      "skills": ["context-mapper"],
-      "knowledgeBase": []
-    },
-    "intake": {
-      "skills": [],
-      "knowledgeBase": []
-    }
+    "sdlc-full":       { "skills": ["sdlc-orchestration-core", "sprint-retro"], "knowledgeBase": ["context/conventions.md", "pipelines.json"] },
+    "sdlc-fast":       { "skills": ["sdlc-orchestration-core", "sprint-retro"], "knowledgeBase": ["context/conventions.md", "pipelines.json"] },
+    "analyst":         { "skills": ["spec-craft"], "knowledgeBase": ["context/conventions.md", "context/legacy-ref.md"] },
+    "architect":       { "skills": ["design-audit"], "knowledgeBase": ["ai", "context/stack.md", "context/architecture.md", "context/conventions.md", "context/legacy-ref.md"] },
+    "developer":       { "skills": ["build-verify"], "knowledgeBase": ["ai", "context/stack.md", "context/architecture.md", "context/conventions.md", "context/legacy-ref.md"] },
+    "qa":              { "skills": ["qa-verify"], "knowledgeBase": ["ai", "context/conventions.md", "context/stack.md", "context/legacy-ref.md"] },
+    "onboarder":       { "skills": ["context-mapper"], "knowledgeBase": [] },
+    "context-refresh": { "skills": ["context-mapper"], "knowledgeBase": [] },
+    "intake":          { "skills": [], "knowledgeBase": [] }
   },
-
   "extraDocs": {
-    "$comment": "Optional project-specific doc paths (relative to project root, e.g. \"docs/30-architecture\"). Add per-agent arrays to append extra knowledgeBase sources without editing .json by hand.",
     "analyst": ["docs/extra-docs"],
     "architect": ["docs/extra-docs"],
     "developer": ["docs/extra-docs"],

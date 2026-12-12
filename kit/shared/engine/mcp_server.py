@@ -29,7 +29,7 @@ ENGINE_DIR = os.path.dirname(os.path.abspath(__file__))
 if ENGINE_DIR not in sys.path:
     sys.path.insert(0, ENGINE_DIR)
 
-from db import get_connection, init_db, DEFAULT_DB_PATH
+from db import get_connection, init_db, resolve_db_path, DEFAULT_DB_PATH
 from state_machine import SDLCStateMachine, StateMachineException
 from flexible import SDLCFlexibleEngine, FlexibleEngineException
 from services import SDLCServices, SDLCServiceException
@@ -41,7 +41,7 @@ def log_debug(msg: str):
 
 
 def get_db(db_path: Optional[str] = None):
-    target = db_path or os.environ.get("SDLC_DB_PATH", DEFAULT_DB_PATH)
+    target = db_path or resolve_db_path()
     if not (os.path.exists(target) and os.path.getsize(target) > 0):
         return init_db(target)
     return get_connection(target)
