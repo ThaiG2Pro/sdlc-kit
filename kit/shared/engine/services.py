@@ -5,10 +5,31 @@ Implementation, QA, Role Memory, and Dual-Layer Markdown Sync.
 Zero external dependencies.
 """
 
+import hashlib
 import os
 import json
+import re
 import sqlite3
 from typing import Optional, Dict, Any, List, Union
+
+try:
+    from .telemetry import read_trace_spans, redact_secrets_and_pii, resolve_sdlc_dir
+except ImportError:
+    from telemetry import read_trace_spans, redact_secrets_and_pii, resolve_sdlc_dir
+
+_VOLATILE_TS_KEYS = {
+    "created_at", "updated_at", "logged_at", "completed_at",
+    "verified_at", "passed_at", "resolved_at", "locked_at",
+}
+
+
+def _strip_timestamps(obj: Any) -> Any:
+    """Remove volatile per-second timestamp fields to preserve KV-Cache & deterministic JSON output."""
+    if isinstance(obj, dict):
+        return {k: _strip_timestamps(v) for k, v in obj.items() if k not in _VOLATILE_TS_KEYS}
+    if isinstance(obj, list):
+        return [_strip_timestamps(x) for x in obj]
+    return obj
 
 
 class SDLCServiceException(Exception):
@@ -765,20 +786,45 @@ class SDLCServices:
         return json.dumps(tcs)
 
     # =========================================================================
-    # DOMAIN 11: ROLE MEMORY & DUAL-LAYER GIT SYNC
+    # DOMAIN 11: 4-LAYER ROLE MEMORY ("DREAMING") & DUAL-LAYER GIT SYNC
     # =========================================================================
-    def memory_writeback(self, role: str, change_id: str, domain_tag: str, lesson: str, pattern: Optional[str] = None) -> Dict[str, Any]:
+    def memory_writeback(
+        self,
+        role: str,
+        change_id: str,
+        domain_tag: str,
+        lesson: str,
+        pattern: Optional[str] = None,
+        evidence_trace_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        valid_roles = ("analyst", "architect", "developer", "qa", "intake", "onboarder")
+        norm_role = str(role or "").strip().lower()
+        if norm_role not in valid_roles:
+            raise SDLCServiceException(
+                f"Invalid role '{role}'. Expected one of {valid_roles}. Pass --role <role> explicitly."
+            )
+        clean_lesson = str(redact_secrets_and_pii(lesson or "")).strip()
+        if not clean_lesson:
+            raise SDLCServiceException("Cannot record empty memory lesson.")
         self.conn.execute("""
-            INSERT INTO role_memory (role, change_id, domain_tag, lesson_learned, reusable_pattern)
-            VALUES (?, ?, ?, ?, ?);
-        """, (role, change_id, domain_tag, lesson, pattern))
+            INSERT INTO role_memory (role, change_id, domain_tag, lesson_learned, reusable_pattern, status, evidence_trace_id)
+            VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?);
+        """, (norm_role, change_id, domain_tag or "general", clean_lesson, pattern, evidence_trace_id))
         self.conn.commit()
-        return {"role": role, "domain_tag": domain_tag, "status": "SAVED"}
+        return {"role": norm_role, "domain_tag": domain_tag or "general", "status": "SAVED"}
 
-    def memory_search(self, role: str, domain_tag: Optional[str] = None, query: Optional[str] = None) -> List[Dict[str, Any]]:
+    def memory_search(
+        self,
+        role: str,
+        domain_tag: Optional[str] = None,
+        query: Optional[str] = None,
+        include_stale: bool = False,
+    ) -> List[Dict[str, Any]]:
         cursor = self.conn.cursor()
         q = "SELECT * FROM role_memory WHERE role = ?"
-        p = [role]
+        p: List[Any] = [role]
+        if not include_stale:
+            q += " AND status != 'STALE'"
         if domain_tag:
             q += " AND domain_tag = ?"
             p.append(domain_tag)
@@ -787,6 +833,199 @@ class SDLCServices:
             p.append(f"%{query}%")
         cursor.execute(q, p)
         return [dict(r) for r in cursor.fetchall()]
+
+    def memory_get_injected_digest(self, role: str, limit: int = 5) -> List[str]:
+        """
+        Layer 4 (Injected Context): ultra-compact memory digest (<=5 lines, <500 tokens).
+        Prioritizes Layer-3 consolidated wiki topics by occurrence_count, then active Layer-2 notes.
+        """
+        cursor = self.conn.cursor()
+        digest: List[str] = []
+        cursor.execute("""
+            SELECT domain_tag, consolidated_markdown, occurrence_count
+            FROM memory_wiki_topics
+            WHERE role = ?
+            ORDER BY occurrence_count DESC, updated_at DESC
+            LIMIT ?;
+        """, (role, limit))
+        for row in cursor.fetchall():
+            first_line = row["consolidated_markdown"].splitlines()[0][:150]
+            digest.append(f"[{row['domain_tag']} x{row['occurrence_count']}] {first_line}")
+
+        remaining = limit - len(digest)
+        if remaining > 0:
+            cursor.execute("""
+                SELECT domain_tag, lesson_learned
+                FROM role_memory
+                WHERE role = ? AND status = 'ACTIVE'
+                ORDER BY id DESC
+                LIMIT ?;
+            """, (role, remaining))
+            for row in cursor.fetchall():
+                digest.append(f"[{row['domain_tag']}] {row['lesson_learned'][:150]}")
+        return digest
+
+    def memory_dream_prepare(self, repo_root: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Stage 1 (Computational Script — 0 token) of Offline Sleep-Time "Dreaming"
+        (Anthropic 11/2026 & Letta arXiv:2504.13171):
+        1. Deterministically marks Layer-2 notes referencing deleted repo files as STALE.
+        2. Groups remaining ACTIVE notes by (role, domain_tag) alongside any existing Layer-3
+           Wiki topic and raw trace file references so an isolated LLM Dreamer agent can perform
+           true semantic deduplication, contradiction resolution, and cohesive Wiki rewriting.
+        3. Flags patterns seen across >=2 distinct changes as promotion candidates (Human-Approved).
+        """
+        root = os.path.abspath(repo_root or os.getcwd())
+        file_ref_rx = re.compile(r"\b((?:src|app|lib|kit|bin|tests|context)/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+)\b")
+
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT * FROM role_memory WHERE status IN ('ACTIVE', 'CONSOLIDATED') ORDER BY id ASC;")
+        notes = [dict(r) for r in cursor.fetchall()]
+
+        stale_ids: List[int] = []
+        groups: Dict[tuple, List[Dict[str, Any]]] = {}
+
+        for n in notes:
+            refs = file_ref_rx.findall(n["lesson_learned"] + " " + (n.get("reusable_pattern") or ""))
+            if refs and all(not os.path.exists(os.path.join(root, rel)) for rel in refs):
+                if n["status"] != "STALE":
+                    stale_ids.append(n["id"])
+                continue
+            key = (n["role"], n["domain_tag"])
+            groups.setdefault(key, []).append(n)
+
+        for sid in stale_ids:
+            self.conn.execute("UPDATE role_memory SET status = 'STALE' WHERE id = ?;", (sid,))
+        self.conn.commit()
+
+        existing_wikis: Dict[tuple, Dict[str, Any]] = {}
+        cursor.execute("SELECT * FROM memory_wiki_topics;")
+        for row in cursor.fetchall():
+            existing_wikis[(row["role"], row["domain_tag"])] = dict(row)
+
+        synthesis_packets: List[Dict[str, Any]] = []
+        promotion_candidates: List[Dict[str, Any]] = []
+
+        for (role, tag), items in sorted(groups.items()):
+            active_items = [it for it in items if it["status"] == "ACTIVE"]
+            if not active_items:
+                continue
+            distinct_changes = sorted({it["change_id"] for it in items})
+            occ_count = len(distinct_changes)
+            topic_id = f"WIKI-{role.upper()}-{re.sub(r'[^A-Za-z0-9]+', '-', tag).strip('-').upper()}"
+            existing = existing_wikis.get((role, tag))
+            packet = {
+                "topic_id": topic_id,
+                "role": role,
+                "domain_tag": tag,
+                "distinct_changes": distinct_changes,
+                "occurrence_count": occ_count,
+                "existing_wiki_markdown": existing["consolidated_markdown"] if existing else None,
+                "active_notes": [
+                    {
+                        "id": it["id"],
+                        "change_id": it["change_id"],
+                        "lesson_learned": it["lesson_learned"],
+                        "reusable_pattern": it.get("reusable_pattern"),
+                        "evidence_trace_id": it.get("evidence_trace_id"),
+                    }
+                    for it in active_items
+                ],
+                "all_source_note_ids": [it["id"] for it in items],
+            }
+            synthesis_packets.append(packet)
+
+            if occ_count >= 2:
+                promotion_candidates.append({
+                    "distinct_changes": distinct_changes,
+                    "domain_tag": tag,
+                    "occurrence_count": occ_count,
+                    "recommended_review": "Evaluate for promotion to deterministic script/linter or SKILL.md ## Gotchas (Human-Approved)",
+                    "role": role,
+                    "topic_id": topic_id,
+                })
+
+        return {
+            "mode": "STAGE1_PREP_FOR_LLM_DREAMER",
+            "stale_pruned": len(stale_ids),
+            "topics_pending_llm_synthesis": len(synthesis_packets),
+            "synthesis_packets": synthesis_packets,
+            "promotion_candidates": promotion_candidates,
+            "next_step": "Have an isolated LLM Dreamer agent synthesize each packet and persist via `bin/sdlc-ctx memory wiki-put`.",
+            "status": "DREAM_PREP_COMPLETE",
+        }
+
+    def memory_wiki_put(
+        self,
+        role: str,
+        domain_tag: str,
+        consolidated_markdown: str,
+        source_note_ids: Optional[List[int]] = None,
+        title: Optional[str] = None,
+        occurrence_count: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Stage 2 Persistence for LLM-synthesized Layer-3 Memory Wiki (`memory_wiki_topics` + FTS5).
+        Marks the cited Layer-2 `role_memory` notes as CONSOLIDATED so they are not re-queued.
+        """
+        valid_roles = ("analyst", "architect", "developer", "qa", "intake", "onboarder")
+        norm_role = str(role or "").strip().lower()
+        if norm_role not in valid_roles:
+            raise SDLCServiceException(f"Invalid role '{role}'. Expected one of {valid_roles}.")
+        clean_md = str(redact_secrets_and_pii(consolidated_markdown or "")).strip()
+        if not clean_md:
+            raise SDLCServiceException("Cannot persist empty Wiki markdown.")
+        tag = (domain_tag or "general").strip()
+        topic_id = f"WIKI-{norm_role.upper()}-{re.sub(r'[^A-Za-z0-9]+', '-', tag).strip('-').upper()}"
+        note_ids = [int(nid) for nid in (source_note_ids or [])]
+
+        if occurrence_count is None:
+            cursor = self.conn.cursor()
+            if note_ids:
+                placeholders = ",".join("?" for _ in note_ids)
+                cursor.execute(f"SELECT COUNT(DISTINCT change_id) FROM role_memory WHERE id IN ({placeholders});", note_ids)
+                occ = max(1, int(cursor.fetchone()[0] or 1))
+            else:
+                occ = 1
+        else:
+            occ = max(1, int(occurrence_count))
+
+        topic_title = (title or f"{norm_role}:{tag}").strip()
+        self.conn.execute("""
+            INSERT INTO memory_wiki_topics (
+                topic_id, role, domain_tag, title, consolidated_markdown,
+                source_note_ids_json, occurrence_count, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(topic_id) DO UPDATE SET
+                title = excluded.title,
+                consolidated_markdown = excluded.consolidated_markdown,
+                source_note_ids_json = excluded.source_note_ids_json,
+                occurrence_count = excluded.occurrence_count,
+                updated_at = CURRENT_TIMESTAMP;
+        """, (topic_id, norm_role, tag, topic_title, clean_md, json.dumps(note_ids), occ))
+
+        self.conn.execute("DELETE FROM memory_wiki_fts WHERE topic_id = ?;", (topic_id,))
+        self.conn.execute("""
+            INSERT INTO memory_wiki_fts (topic_id, role, domain_tag, title, consolidated_markdown)
+            VALUES (?, ?, ?, ?, ?);
+        """, (topic_id, norm_role, tag, topic_title, clean_md))
+
+        for nid in note_ids:
+            self.conn.execute("UPDATE role_memory SET status = 'CONSOLIDATED' WHERE id = ?;", (nid,))
+
+        self.conn.commit()
+        return {
+            "topic_id": topic_id,
+            "role": norm_role,
+            "domain_tag": tag,
+            "occurrence_count": occ,
+            "consolidated_notes": len(note_ids),
+            "status": "WIKI_SAVED",
+        }
+
+    def memory_dream(self, repo_root: Optional[str] = None) -> Dict[str, Any]:
+        """Backwards-compatible alias for Stage 1 `memory_dream_prepare` (never fakes LLM prose)."""
+        return self.memory_dream_prepare(repo_root=repo_root)
 
     def sync_export_all_markdown(self, change_id: str, output_dir: str) -> List[str]:
         """Export artifacts to human-readable Markdown files for Git commit and PR review."""
@@ -933,11 +1172,17 @@ class SDLCServices:
         self.conn.commit()
         return {"change_id": change_id, "inserted_count": len(edge_cases), "status": "BATCH_COMPLETED"}
 
-    def task_inspect_work_context(self, change_id: str, task_id: Optional[str] = None) -> Dict[str, Any]:
+    def task_inspect_work_context(
+        self,
+        change_id: str,
+        task_id: Optional[str] = None,
+        include_timestamps: bool = False,
+    ) -> Dict[str, Any]:
         """
         Chunky composite query for Developer role.
         Consolidates active task details, mapped AC requirements, architecture ADRs,
-        endpoints, and latest handoff into a single sub-millisecond query.
+        endpoints, latest handoff, Layer-4 memory digest, frozen Sprint Contract, and
+        end-of-context Recitation into a single deterministic query.
         """
         cursor = self.conn.cursor()
 
@@ -949,8 +1194,21 @@ class SDLCServices:
 
         handoff = self.handoff_get_latest(change_id) or {}
         adrs = self.design_list_adrs(change_id)
+        endpoints = self.design_list_endpoints(change_id)
+        schemas = self.design_list_schemas(change_id)
+        sprint_contract = self.sprint_contract_get(change_id)
+        memory_digest = self.memory_get_injected_digest("developer", limit=5)
+
+        cursor.execute(
+            "SELECT status, COUNT(*) as cnt FROM task_graph WHERE change_id = ? GROUP BY status;",
+            (change_id,),
+        )
+        counts = {r["status"]: r["cnt"] for r in cursor.fetchall()}
+        todo_cnt = counts.get("TODO", 0) + counts.get("IN_PROGRESS", 0)
+        done_cnt = counts.get("COMPLETED", 0)
+
         if not task:
-            return {
+            payload: Dict[str, Any] = {
                 "change_id": change_id,
                 "status": "NO_ACTIVE_TASKS",
                 "task": None,
@@ -962,10 +1220,19 @@ class SDLCServices:
                 },
                 "architecture": {
                     "adrs": adrs,
-                    "endpoints": self.design_list_endpoints(change_id),
-                    "schemas": self.design_list_schemas(change_id)
-                }
+                    "endpoints": endpoints,
+                    "schemas": schemas
+                },
+                "memory_digest": memory_digest,
+                "sprint_contract": sprint_contract,
+                "recitation": {
+                    "active_task": None,
+                    "completed_tasks": done_cnt,
+                    "next_step": "Run BUILD gate inspection (`sdlc_manage_lifecycle(action='gate_inspect', gate_name='BUILD')`).",
+                    "remaining_tasks": todo_cnt,
+                },
             }
+            return payload if include_timestamps else _strip_timestamps(payload)
 
         # 2. Extract mapped ACs
         mapped_acs = task.get("mapped_acs")
@@ -982,15 +1249,7 @@ class SDLCServices:
             cursor.execute(f"SELECT * FROM spec_requirements WHERE change_id = ? AND req_id IN ({placeholders});", [change_id] + mapped_acs)
             requirements = [dict(r) for r in cursor.fetchall()]
 
-        # 3. Latest handoff context (reading order, risky areas)
-        handoff = self.handoff_get_latest(change_id) or {}
-
-        # 4. Relevant design artifacts
-        adrs = self.design_list_adrs(change_id)
-        endpoints = self.design_list_endpoints(change_id)
-        schemas = self.design_list_schemas(change_id)
-
-        return {
+        payload = {
             "change_id": change_id,
             "task": task,
             "requirements": requirements,
@@ -1003,14 +1262,24 @@ class SDLCServices:
                 "adrs": adrs,
                 "endpoints": endpoints,
                 "schemas": schemas
-            }
+            },
+            "memory_digest": memory_digest,
+            "sprint_contract": sprint_contract,
+            "recitation": {
+                "active_task": f"{task['task_id']}: {task['title']} ({task['target_file']})",
+                "completed_tasks": done_cnt,
+                "mapped_acs": mapped_acs,
+                "next_step": "Implement within design, run `bin/sdlc-test-run`, and complete with `proof_id`.",
+                "remaining_tasks": todo_cnt,
+            },
         }
+        return payload if include_timestamps else _strip_timestamps(payload)
 
-    def qa_inspect_audit_context(self, change_id: str) -> Dict[str, Any]:
+    def qa_inspect_audit_context(self, change_id: str, include_timestamps: bool = False) -> Dict[str, Any]:
         """
         Chunky composite query for QA role.
-        Consolidates change state, verification matrix, open bugs, and gate status
-        into a single sub-millisecond query.
+        Consolidates change state, verification matrix, open bugs, hollow tests, Sprint Contract,
+        Layer-4 memory digest, and gate status into a single sub-millisecond query.
         """
         cursor = self.conn.cursor()
 
@@ -1022,8 +1291,10 @@ class SDLCServices:
         # 2. Verification matrix
         matrix = self.qa_get_verification_matrix(change_id)
 
-        # 3. Open bugs
+        # 3. Open bugs & hollow tests
         open_bugs = self.qa_list_bugs(change_id, status="OPEN")
+        cursor.execute("SELECT * FROM qa_hollow_tests WHERE change_id = ?;", (change_id,))
+        hollow_tests = [dict(r) for r in cursor.fetchall()]
 
         # 4. Risky areas from handoff
         risky_areas = self.handoff_get_risky_areas(change_id)
@@ -1036,14 +1307,18 @@ class SDLCServices:
         sm = SDLCStateMachine(self.conn)
         gate_status = sm.gate_inspect(change_id, "QA")
 
-        return {
+        payload = {
             "change_id": change_id,
             "change": change_info,
             "gate_status": gate_status,
             "verification_matrix": matrix,
             "open_bugs": open_bugs,
-            "risky_areas": risky_areas
+            "hollow_tests": hollow_tests,
+            "risky_areas": risky_areas,
+            "sprint_contract": self.sprint_contract_get(change_id),
+            "memory_digest": self.memory_get_injected_digest("qa", limit=5),
         }
+        return payload if include_timestamps else _strip_timestamps(payload)
 
     def qa_create_scenarios_batch(self, change_id: str, scenarios: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Insert a batch of test scenarios in a single atomic transaction."""
@@ -1080,4 +1355,449 @@ class SDLCServices:
             """, (status, change_id, tr.get("scenario_id") or tr.get("test_id")))
         self.conn.commit()
         return {"change_id": change_id, "updated_count": len(test_runs), "status": "BATCH_COMPLETED"}
+
+    # =========================================================================
+    # DOMAIN 14 (v3.0): S3 DESIGN BUNDLE, SPRINT CONTRACT, ADMISSION & EVOLUTION
+    # =========================================================================
+    def sprint_contract_lock(
+        self,
+        change_id: str,
+        verification_commands: Optional[List[str]] = None,
+        coverage_threshold: float = 80.0,
+        extra_invariants: Optional[List[str]] = None,
+        locked_by: str = "architect",
+    ) -> Dict[str, Any]:
+        """Freeze the ATDD Sprint Contract between Generator (developer) and Evaluator (qa)."""
+        reqs = [
+            {"req_id": r["req_id"], "title": r["title"], "gwt": r.get("given_when_then")}
+            for r in self.spec_list_requirements(change_id, type="AC")
+            if r.get("status") != "DEPRECATED"
+        ]
+        endpoints = self.design_list_endpoints(change_id)
+        schemas = self.design_list_schemas(change_id)
+        tasks = [
+            {"task_id": t["task_id"], "target_file": t["target_file"], "mapped_acs": json.loads(t["mapped_acs_json"] or "[]")}
+            for t in self.task_list_all(change_id)
+        ]
+        contract = {
+            "change_id": change_id,
+            "confirmed_acs": reqs,
+            "coverage_threshold": coverage_threshold,
+            "endpoints": endpoints,
+            "extra_invariants": extra_invariants or [],
+            "schemas": schemas,
+            "tasks": tasks,
+            "verification_commands": verification_commands or [],
+        }
+        self.conn.execute("""
+            INSERT INTO sprint_contracts (change_id, contract_json, locked_by)
+            VALUES (?, ?, ?)
+            ON CONFLICT(change_id) DO UPDATE SET
+                contract_json = excluded.contract_json,
+                locked_by = excluded.locked_by,
+                locked_at = CURRENT_TIMESTAMP;
+        """, (change_id, json.dumps(contract, sort_keys=True), locked_by))
+        self.conn.commit()
+        return {"change_id": change_id, "acs_locked": len(reqs), "tasks_locked": len(tasks), "status": "CONTRACT_LOCKED"}
+
+    def sprint_contract_get(self, change_id: str) -> Optional[Dict[str, Any]]:
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT contract_json FROM sprint_contracts WHERE change_id = ?;", (change_id,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        try:
+            return json.loads(row["contract_json"])
+        except Exception:
+            return None
+
+    def design_record_bundle(
+        self,
+        change_id: str,
+        adrs: Optional[List[Dict[str, Any]]] = None,
+        schemas: Optional[List[Dict[str, Any]]] = None,
+        endpoints: Optional[List[Dict[str, Any]]] = None,
+        components: Optional[List[Dict[str, Any]]] = None,
+        tasks: Optional[List[Dict[str, Any]]] = None,
+        lock_sprint_contract: bool = True,
+        verification_commands: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Chunky S3 Architect bundle: atomically persists ADRs, DB schemas, API endpoints,
+        components, task graph, and locks the Sprint Contract in a single MCP call.
+        """
+        adr_cnt = 0
+        for a in (adrs or []):
+            opts = a.get("options") or [a.get("chosen", "Chosen"), "Alternative rejected"]
+            if len(opts) < 2:
+                opts = list(opts) + ["Alternative rejected"]
+            self.design_add_adr(
+                change_id=change_id,
+                adr_id=a["adr_id"],
+                title=a.get("title", a["adr_id"]),
+                context=a.get("context", ""),
+                options=opts,
+                chosen=a.get("chosen", a.get("decision", opts[0])),
+                rationale=a.get("rationale", ""),
+            )
+            adr_cnt += 1
+
+        schema_cnt = 0
+        for s in (schemas or []):
+            tname = s.get("table_name") or s.get("table") or s.get("entity")
+            if not tname:
+                raise SDLCServiceException("Each schema entry requires 'table_name' (or 'entity').")
+            cols = s.get("columns") if s.get("columns") is not None else s.get("schema", [])
+            if isinstance(cols, dict):
+                cols = [{"name": k, "type": str(v)} for k, v in cols.items()]
+            self.design_set_schema(
+                change_id=change_id,
+                table_name=tname,
+                columns=cols if isinstance(cols, list) else [],
+                indexes=s.get("indexes"),
+                notes=s.get("migration_notes") or s.get("notes"),
+            )
+            schema_cnt += 1
+
+        ep_cnt = 0
+        for e in (endpoints or []):
+            self.design_set_endpoint(
+                change_id=change_id,
+                method=e.get("method", "GET"),
+                path=e["path"],
+                req_schema=e.get("request_schema") or e.get("req_schema"),
+                res_schema=e.get("response_schema") or e.get("res_schema"),
+                errors=e.get("error_codes") or e.get("errors"),
+            )
+            ep_cnt += 1
+
+        comp_cnt = 0
+        for c in (components or []):
+            self.design_add_component(
+                change_id=change_id,
+                component_id=c["component_id"],
+                name=c.get("name", c["component_id"]),
+                layer=c.get("layer", "application"),
+                responsibility=c.get("responsibility", ""),
+                deps=c.get("dependencies") or c.get("deps"),
+            )
+            comp_cnt += 1
+
+        task_cnt = 0
+        for idx, t in enumerate(tasks or [], start=1):
+            tid = t["task_id"]
+            order_idx = int(t.get("order", t.get("order_index", idx)))
+            tfile = t.get("file") or t.get("target_file")
+            if not tfile:
+                raise SDLCServiceException(f"Task '{tid}' is missing required 'file' / 'target_file'.")
+            acs = t.get("mapped_acs") or t.get("acs") or []
+            deps = t.get("depends_on") or t.get("depends") or []
+            is_cp = 1 if t.get("is_checkpoint", False) else 0
+            self.conn.execute("""
+                INSERT INTO task_graph (
+                    task_id, change_id, order_index, title, target_file,
+                    mapped_acs_json, depends_on_json, is_checkpoint, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'TODO')
+                ON CONFLICT(task_id) DO UPDATE SET
+                    order_index = excluded.order_index,
+                    title = excluded.title,
+                    target_file = excluded.target_file,
+                    mapped_acs_json = excluded.mapped_acs_json,
+                    depends_on_json = excluded.depends_on_json,
+                    is_checkpoint = excluded.is_checkpoint;
+            """, (tid, change_id, order_idx, t.get("title", tid), tfile, json.dumps(acs), json.dumps(deps), is_cp))
+            task_cnt += 1
+
+        self.conn.commit()
+        contract_res = None
+        if lock_sprint_contract and (task_cnt > 0 or self.task_list_all(change_id)):
+            contract_res = self.sprint_contract_lock(
+                change_id=change_id,
+                verification_commands=verification_commands,
+            )
+
+        return {
+            "adrs_recorded": adr_cnt,
+            "change_id": change_id,
+            "components_recorded": comp_cnt,
+            "endpoints_recorded": ep_cnt,
+            "schemas_recorded": schema_cnt,
+            "sprint_contract": contract_res,
+            "status": "DESIGN_BUNDLE_RECORDED",
+            "tasks_recorded": task_cnt,
+        }
+
+    def admission_record_rule(
+        self,
+        rule_id: str,
+        target_artifact: str,
+        admission_bucket: str,
+        provenance_type: str,
+        provenance_ref: str,
+        non_inferable_reason: str,
+        rule_summary: str,
+    ) -> Dict[str, Any]:
+        """Record an audited rule decision through the SkillAlchemy 3-Bucket Admission Gate."""
+        valid_buckets = ("GENERAL_RULE", "SCOPED_REFERENCE", "EXCLUDED")
+        valid_prov = ("LIVE_CMD_PROBE", "GIT_HOTSPOT", "TRANSCRIPT_2X", "VERSION_DOC", "OWNER_CONFIRMED")
+        if admission_bucket not in valid_buckets:
+            raise SDLCServiceException(f"Invalid admission_bucket '{admission_bucket}'. Expected {valid_buckets}")
+        if provenance_type not in valid_prov:
+            raise SDLCServiceException(f"Invalid provenance_type '{provenance_type}'. Expected {valid_prov}")
+        if admission_bucket in ("GENERAL_RULE", "SCOPED_REFERENCE"):
+            if not (provenance_ref and provenance_ref.strip()):
+                raise SDLCServiceException(
+                    f"Admission Gate blocked '{rule_id}': {admission_bucket} requires a non-empty provenance_ref."
+                )
+            if not (non_inferable_reason and non_inferable_reason.strip()):
+                raise SDLCServiceException(
+                    f"Admission Gate blocked '{rule_id}': must explain why the model cannot infer this from code."
+                )
+
+        self.conn.execute("""
+            INSERT INTO rule_admission_ledger (
+                rule_id, target_artifact, admission_bucket, provenance_type,
+                provenance_ref, non_inferable_reason, rule_summary
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(rule_id) DO UPDATE SET
+                target_artifact = excluded.target_artifact,
+                admission_bucket = excluded.admission_bucket,
+                provenance_type = excluded.provenance_type,
+                provenance_ref = excluded.provenance_ref,
+                non_inferable_reason = excluded.non_inferable_reason,
+                rule_summary = excluded.rule_summary;
+        """, (
+            rule_id, target_artifact, admission_bucket, provenance_type,
+            provenance_ref.strip(), non_inferable_reason.strip(), rule_summary.strip()
+        ))
+        self.conn.commit()
+        return {"admission_bucket": admission_bucket, "rule_id": rule_id, "status": "ADMITTED"}
+
+    def admission_list_rules(self, bucket: Optional[str] = None) -> List[Dict[str, Any]]:
+        cursor = self.conn.cursor()
+        if bucket:
+            cursor.execute("SELECT * FROM rule_admission_ledger WHERE admission_bucket = ? ORDER BY rule_id ASC;", (bucket,))
+        else:
+            cursor.execute("SELECT * FROM rule_admission_ledger ORDER BY rule_id ASC;")
+        return [dict(r) for r in cursor.fetchall()]
+
+    @staticmethod
+    def check_generalization_gate(proposal_text: str, change_id: Optional[str] = None) -> Dict[str, Any]:
+        """
+        HarnessCompass Global Generalization Gate (arXiv:2608.01918):
+        Rejects narrow overfitted patches containing specific change IDs, ticket numbers,
+        or one-off feature file literals outside generic glob patterns.
+        """
+        reasons: List[str] = []
+        if change_id and change_id.lower() in proposal_text.lower():
+            reasons.append(f"Contains change-specific identifier '{change_id}'")
+        if re.search(r"\b(?:CHG|TKT|BUG|INC)-[A-Za-z0-9_-]{2,}\b", proposal_text):
+            reasons.append("Contains concrete ticket/change/bug literal ID")
+        if re.search(r"\b(?:UserCheckout|OrderInvoice|CustomerProfile)[A-Za-z0-9_]*\.(?:ts|py|php|go)\b", proposal_text):
+            reasons.append("References narrow business-feature filename instead of structural pattern")
+        return {"passed": len(reasons) == 0, "violations": reasons}
+
+    def retro_status(self, repo_root: Optional[str] = None) -> Dict[str, Any]:
+        """
+        User-driven Loop-2 Dashboard (`bin/sdlc-ctx retro status`):
+        Summarizes raw OTel trace friction (errors, hook denies, stop-gate trips), QA bugs,
+        hollow tests, deviations, harness incidents, and unconsolidated memory notes so the user
+        can decide when to trigger LLM Dreaming or Meta-Harness Evolution.
+        """
+        sdlc_dir = resolve_sdlc_dir()
+        traces_dir = os.path.join(sdlc_dir, "traces")
+        trace_files: Dict[str, str] = {}
+        if os.path.isdir(traces_dir):
+            for fname in sorted(os.listdir(traces_dir)):
+                if fname.endswith(".jsonl"):
+                    trace_files[fname[:-6]] = os.path.join(traces_dir, fname)
+
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT change_id, current_phase, overall_status, updated_at FROM change_state ORDER BY updated_at DESC;")
+        db_changes = {r["change_id"]: dict(r) for r in cursor.fetchall()}
+
+        all_change_ids = list(db_changes.keys())
+        for cid in trace_files:
+            if cid not in db_changes:
+                all_change_ids.append(cid)
+
+        cursor.execute("SELECT COUNT(*) FROM role_memory WHERE status = 'ACTIVE';")
+        total_active_notes = int(cursor.fetchone()[0] or 0)
+        cursor.execute("SELECT COUNT(*) FROM memory_wiki_topics;")
+        total_wiki_topics = int(cursor.fetchone()[0] or 0)
+        cursor.execute("SELECT COUNT(*) FROM harness_incidents WHERE status = 'OPEN';")
+        open_incidents = int(cursor.fetchone()[0] or 0)
+
+        total_spans_all = 0
+        total_errors_all = 0
+        total_hook_denies_all = 0
+        per_change: List[Dict[str, Any]] = []
+
+        for cid in all_change_ids:
+            spans = read_trace_spans(cid)
+            err_spans = [s for s in spans if s.get("status") == "ERROR" or (s.get("attrs") or {}).get("hook.decision") == "deny"]
+            hook_denies = [s for s in err_spans if (s.get("attrs") or {}).get("hook.decision") == "deny"]
+            total_spans_all += len(spans)
+            total_errors_all += len(err_spans)
+            total_hook_denies_all += len(hook_denies)
+
+            cursor.execute("SELECT COUNT(*) FROM qa_bugs WHERE change_id = ?;", (cid,))
+            bugs_cnt = int(cursor.fetchone()[0] or 0)
+            cursor.execute("SELECT COUNT(*) FROM qa_hollow_tests WHERE change_id = ?;", (cid,))
+            hollows_cnt = int(cursor.fetchone()[0] or 0)
+            cursor.execute("SELECT COUNT(*) FROM dev_deviations WHERE change_id = ?;", (cid,))
+            dev_cnt = int(cursor.fetchone()[0] or 0)
+            cursor.execute("SELECT COUNT(*) FROM harness_incidents WHERE change_id = ?;", (cid,))
+            inc_cnt = int(cursor.fetchone()[0] or 0)
+            cursor.execute("SELECT COUNT(*) FROM role_memory WHERE change_id = ? AND status = 'ACTIVE';", (cid,))
+            notes_cnt = int(cursor.fetchone()[0] or 0)
+
+            friction_score = len(err_spans) + bugs_cnt * 2 + hollows_cnt * 2 + dev_cnt + inc_cnt * 2
+            if friction_score > 0 and notes_cnt > 0:
+                rec = "EVOLVE_AND_DREAM"
+            elif friction_score > 0:
+                rec = "EVOLVE_ONLY"
+            elif notes_cnt > 0:
+                rec = "DREAM_ONLY"
+            else:
+                rec = "NONE"
+
+            meta = db_changes.get(cid, {})
+            per_change.append({
+                "change_id": cid,
+                "phase": meta.get("current_phase", "TRACE_ONLY"),
+                "status": meta.get("overall_status", "UNKNOWN"),
+                "trace_file": trace_files.get(cid),
+                "total_spans": len(spans),
+                "error_spans": len(err_spans),
+                "hook_denies": len(hook_denies),
+                "qa_bugs": bugs_cnt,
+                "hollow_tests": hollows_cnt,
+                "deviations": dev_cnt,
+                "incidents": inc_cnt,
+                "active_notes": notes_cnt,
+                "friction_score": friction_score,
+                "recommended_trigger": rec,
+            })
+
+        next_commands: List[str] = []
+        top_friction = [c for c in per_change if c["friction_score"] > 0]
+        if top_friction:
+            next_commands.append(f"bin/sdlc-ctx evolve prepare --change {top_friction[0]['change_id']}")
+        if total_active_notes > 0:
+            next_commands.append("bin/sdlc-ctx memory dream-prep")
+        if next_commands:
+            next_commands.append("Invoke skill `sprint-retro` (LLM reads raw traces + notes -> proposes diff/Wiki for your approval)")
+
+        return {
+            "global_summary": {
+                "trace_files": len(trace_files),
+                "total_spans": total_spans_all,
+                "total_error_spans": total_errors_all,
+                "total_hook_denies": total_hook_denies_all,
+                "open_incidents": open_incidents,
+                "active_memory_notes": total_active_notes,
+                "wiki_topics": total_wiki_topics,
+            },
+            "changes": per_change,
+            "next_commands": next_commands,
+        }
+
+    def evolve_prepare_evidence(
+        self,
+        change_id: str,
+        first_person_feedback: Optional[str] = None,
+        write_packet: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Stage 1 (Computational Script — 0 token) of Phase 6 Meta-Harness Evolution:
+        Collects raw OTel execution spans (`.sdlc/traces/<change_id>.jsonl`) + SQLite bugs,
+        hollow tests, deviations, and harness incidents into a raw evidence packet for an
+        isolated LLM Proposer Agent (`harness-evolver` / `sprint-retro`).
+
+        NEVER emits canned heuristic template fixes — per Meta-Harness (arXiv:2603.28052),
+        the LLM proposer must inspect raw traces + source files directly to author concrete diffs.
+        """
+        sdlc_dir = resolve_sdlc_dir()
+        safe_cid = re.sub(r"[^A-Za-z0-9._-]+", "_", change_id or "global")
+        trace_path = os.path.join(sdlc_dir, "traces", f"{safe_cid}.jsonl")
+
+        spans = read_trace_spans(change_id)
+        error_spans = [
+            s for s in spans
+            if s.get("status") == "ERROR" or (s.get("attrs") or {}).get("hook.decision") == "deny"
+        ]
+
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT * FROM qa_bugs WHERE change_id = ?;", (change_id,))
+        bugs = [dict(r) for r in cursor.fetchall()]
+        cursor.execute("SELECT * FROM qa_hollow_tests WHERE change_id = ?;", (change_id,))
+        hollows = [dict(r) for r in cursor.fetchall()]
+        cursor.execute("SELECT * FROM dev_deviations WHERE change_id = ?;", (change_id,))
+        deviations = [dict(r) for r in cursor.fetchall()]
+        cursor.execute("SELECT * FROM harness_incidents WHERE change_id = ?;", (change_id,))
+        incidents = [dict(r) for r in cursor.fetchall()]
+
+        error_breakdown: Dict[str, int] = {}
+        for s in error_spans:
+            et = str(s.get("error_type") or s.get("name") or "UNKNOWN_ERROR")
+            error_breakdown[et] = error_breakdown.get(et, 0) + 1
+
+        packet: Dict[str, Any] = {
+            "mode": "STAGE1_RAW_EVIDENCE_FOR_LLM_EVOLVER",
+            "change_id": change_id,
+            "raw_trace_file": trace_path if os.path.isfile(trace_path) else None,
+            "total_spans": len(spans),
+            "error_spans_count": len(error_spans),
+            "error_breakdown": error_breakdown,
+            "first_person_feedback": redact_secrets_and_pii(first_person_feedback) if first_person_feedback else None,
+            "raw_error_spans_sample": error_spans[:25],
+            "qa_bugs": bugs,
+            "qa_hollow_tests": hollows,
+            "dev_deviations": deviations,
+            "harness_incidents": incidents,
+            "candidate_harness_paths": [
+                "kit/shared/agents/scripts/",
+                "kit/shared/engine/",
+                "kit/shared/skills/",
+                "kit/canonical/",
+            ],
+            "next_step": (
+                "Have an isolated LLM Proposer inspect `raw_trace_file` + relevant harness source files, "
+                "separate Structural vs Guidance fixes, write a unified diff proposal, validate via "
+                "`bin/sdlc-ctx evolve validate --file <proposal.md> --change <id>`, and submit for human review."
+            ),
+        }
+
+        packet_path = None
+        if write_packet and (error_spans or bugs or hollows or deviations or incidents or first_person_feedback):
+            prop_dir = os.path.join(sdlc_dir, "evolution-proposals")
+            os.makedirs(prop_dir, exist_ok=True)
+            packet_path = os.path.join(prop_dir, f"EVIDENCE-{safe_cid}.json")
+            with open(packet_path, "w", encoding="utf-8") as fh:
+                json.dump(packet, fh, indent=2, sort_keys=True, ensure_ascii=False)
+        packet["evidence_packet_file"] = packet_path
+        return packet
+
+    def evolve_validate_proposal(self, proposal_text: str, change_id: Optional[str] = None) -> Dict[str, Any]:
+        """Stage 3 Deterministic Gate: validates an LLM-authored evolution proposal against HarnessCompass Generalization Gate."""
+        gate = self.check_generalization_gate(proposal_text, change_id=change_id)
+        return {
+            "change_id": change_id,
+            "generalization_gate": gate,
+            "status": "PASSED_FOR_HUMAN_REVIEW" if gate["passed"] else "REJECTED_OVERFITTED",
+        }
+
+    def evolve_analyze_traces(
+        self,
+        change_id: str,
+        first_person_feedback: Optional[str] = None,
+        write_proposal: bool = True,
+    ) -> Dict[str, Any]:
+        """Backwards-compatible alias for `evolve_prepare_evidence` (raw evidence pack, zero fake templates)."""
+        return self.evolve_prepare_evidence(
+            change_id=change_id,
+            first_person_feedback=first_person_feedback,
+            write_packet=write_proposal,
+        )
 

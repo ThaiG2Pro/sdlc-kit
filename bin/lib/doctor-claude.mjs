@@ -125,25 +125,24 @@ if (existsSync(settingsPath)) {
   }
 }
 
-// 6. Tools installed (the 4 Claude engines) + the core orchestration skill present
-for (const t of ['context-check.mjs', 'apply-stack.mjs', 'pipeline-guard.mjs', 'cpp-guard.mjs', 'state-set.mjs', 'state-schema.mjs', 'baton-compact.mjs']) {
+// 6. Tools installed + core orchestration skill present (Hard Clean Baton v1 — D2)
+for (const t of ['context-check.mjs', 'apply-stack.mjs']) {
   existsSync(join(cc, 'tools', t)) ? ok(`tool ${t}`) : fail(`missing .claude/tools/${t}`);
+}
+for (const oldT of ['pipeline-guard.mjs', 'cpp-guard.mjs', 'state-set.mjs', 'state-schema.mjs', 'baton-compact.mjs']) {
+  if (existsSync(join(cc, 'tools', oldT))) warn(`legacy Baton v1 tool still present: .claude/tools/${oldT} — run init --force to prune`);
 }
 const skillsDir = join(cc, 'skills');
 if (!existsSync(skillsDir) || readdirSync(skillsDir).length === 0) fail('.claude/skills/ is empty — no skills to auto-discover');
 else existsSync(join(skillsDir, 'sdlc-orchestration-core', 'SKILL.md'))
   ? ok('core skill sdlc-orchestration-core present')
-  : fail('missing skill sdlc-orchestration-core (the orchestrator commands wrap it)');
+  : fail('missing skill sdlc-orchestration-core');
 
-// 7. OpenSpec backend + shared workspace at the project root (no symlink — read root-relative).
-try { execSync('openspec --version', { stdio: 'ignore' }); ok('openspec CLI installed'); }
-catch { fail('openspec CLI missing — `npm i -g @fission-ai/openspec` (workspace depends on it)'); }
-existsSync(join(projectDir, 'openspec', 'config.yaml')) ? ok('openspec/ workspace present')
-  : fail('no openspec/config.yaml — run `openspec init --tools claude`');
-for (const name of ['openspec', 'memory', 'context', 'docs']) {
-  existsSync(join(projectDir, name)) ? ok(`root ${name}/`)
-    : warn(`no ./${name} at project root — run init`);
-  if (existsSync(join(cc, name))) warn(`.claude/${name} exists — should be root-only; re-run init --force to strip it`);
+// 7. Root canonical workspace (AGENTS.md, .harness/, context/, docs/)
+existsSync(join(projectDir, 'AGENTS.md')) ? ok('root AGENTS.md') : fail('missing root AGENTS.md');
+existsSync(join(projectDir, '.harness', 'manifest.yaml')) ? ok('root .harness/manifest.yaml') : fail('missing .harness/manifest.yaml');
+for (const name of ['context', 'docs']) {
+  existsSync(join(projectDir, name)) ? ok(`root ${name}/`) : warn(`no ./${name} at project root — run init`);
 }
 
 // 7b. Linked worktree: context/ and memory/ must be ONE live copy shared with the main checkout.

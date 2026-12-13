@@ -1,28 +1,12 @@
-# Architecture
+# {{PROJECT_TITLE}} — Architectural Invariants (<=80 lines)
 
-> Architect/developer read this to respect layer boundaries and patterns.
-> Replace every `<!-- TODO -->`.
+> Do NOT paste static directory trees or generic framework explanations (live source code wins over stale docs unless tagged `[MIGRATION_TARGET]`). Record ONLY non-inferable layer boundaries and recurring pitfalls.
 
-## Style
-<!-- TODO: e.g. Layered / Clean Architecture / DDD 4-layer / Modular monolith / Hexagonal. -->
+## Layer & Dependency Invariants
+- `<!-- TODO: e.g., controllers never import ORM repositories directly -->`
 
-## Layers & Boundaries
-<!-- TODO: list layers and the dependency rule between them. Example:
-- Domain: pure logic, no I/O imports
-- Application: orchestrates domain, manages transactions
-- Infrastructure: implements ports (DB/HTTP)
-- Interface: controllers, validation, serializers
-Rule: inner layers must not import outer layers.
--->
+## Transaction & Idempotency Rules
+- `<!-- TODO: e.g., multi-table writes require DB transaction + idempotency key -->`
 
-## Key Patterns
-<!-- TODO: repository pattern, CQRS, ports/adapters, aggregates, etc. — or "None". -->
-
-## Transaction & Consistency
-<!-- TODO: where transactions live, locking strategy, atomic vs eventual. -->
-
-## Directory Map
-<!-- TODO: top-level source folders and what lives in each. -->
-
-## Anti-patterns (do NOT do)
-<!-- TODO: project-specific things to avoid. -->
+## Fragile Modules / Git Hotspots (`bin/sdlc-forensics`)
+- `<!-- TODO: modules with recurring bug/revert history -->`

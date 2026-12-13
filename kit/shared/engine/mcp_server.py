@@ -18,6 +18,7 @@ import sys
 import json
 import signal
 import re
+import time
 from typing import Dict, Any, Optional
 
 # Reserve clean raw stdout for JSON-RPC ONLY
@@ -29,10 +30,18 @@ ENGINE_DIR = os.path.dirname(os.path.abspath(__file__))
 if ENGINE_DIR not in sys.path:
     sys.path.insert(0, ENGINE_DIR)
 
-from db import get_connection, init_db, resolve_db_path, DEFAULT_DB_PATH
-from state_machine import SDLCStateMachine, StateMachineException
-from flexible import SDLCFlexibleEngine, FlexibleEngineException
-from services import SDLCServices, SDLCServiceException
+try:
+    from .db import get_connection, init_db, resolve_db_path, DEFAULT_DB_PATH
+    from .state_machine import SDLCStateMachine, StateMachineException
+    from .flexible import SDLCFlexibleEngine, FlexibleEngineException
+    from .services import SDLCServices, SDLCServiceException
+    from .telemetry import emit_otel_span, KIT_VERSION
+except ImportError:
+    from db import get_connection, init_db, resolve_db_path, DEFAULT_DB_PATH
+    from state_machine import SDLCStateMachine, StateMachineException
+    from flexible import SDLCFlexibleEngine, FlexibleEngineException
+    from services import SDLCServices, SDLCServiceException
+    from telemetry import emit_otel_span, KIT_VERSION
 
 
 def log_debug(msg: str):
@@ -48,28 +57,40 @@ def get_db(db_path: Optional[str] = None):
 
 
 # =============================================================================
-# 6 CHUNKY TOOL DEFINITIONS (Model Context Protocol Schema)
+# 8 CHUNKY TOOL DEFINITIONS (Model Context Protocol Schema — Static Prefix)
 # =============================================================================
 TOOLS = [
     {
         "name": "sdlc_manage_lifecycle",
-        "description": "Orchestrate SDLC lifecycle: initialize changes, inspect status, list changes, transition phases (S1-S6), inspect quality gates, and record/resolve blockers.",
+        "description": (
+            "Orchestrate the SDLC state machine across phases S1-S6 in SQLite. "
+            "Supports initializing changes (default model_tier='frontier-lean'), inspecting or passing deterministic quality gates, "
+            "recording blockers, and reporting unattended runtime/environment problems via 'report_harness_problem'. "
+            "Fails closed with explicit invariant violations if prerequisite gates or schemas are incomplete."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["init", "get", "list", "status", "transition", "scope", "gate_inspect", "gate_pass", "gate_block"],
+                    "enum": [
+                        "init", "get", "list", "status", "transition", "scope",
+                        "model_tier", "gate_inspect", "gate_pass", "gate_block",
+                        "report_harness_problem", "list_incidents"
+                    ],
                     "description": "Lifecycle action to perform."
                 },
-                "change_id": {"type": "string", "description": "Target Change ID (e.g. CHG-01)."},
-                "slug": {"type": "string", "description": "Short slug name for change (for init)."},
-                "work_type": {"type": "string", "default": "feature", "description": "Work type (feature/bugfix/refactor/hotfix)."},
-                "rigor": {"type": "string", "default": "full", "description": "Rigor mode (full/lite)."},
+                "change_id": {"type": "string", "description": "Target Change ID (e.g. chg-user-auth)."},
+                "slug": {"type": "string", "description": "Short kebab-case slug name for change (for init)."},
+                "work_type": {"type": "string", "default": "feature", "description": "Work type (feature/cr/rebuild/bugfix/hotfix/spike/tech-debt)."},
+                "rigor": {"type": "string", "default": "lite", "description": "Rigor mode (lite/full)."},
+                "model_tier": {"type": "string", "default": "frontier-lean", "enum": ["frontier-lean", "mid-tier-structured"], "description": "Capability-matched harness tier."},
                 "phase": {"type": "string", "description": "Target phase (S1, S2, S3, S4, S5, S6)."},
-                "gate_name": {"type": "string", "description": "Gate name to inspect or pass."},
+                "gate_name": {"type": "string", "description": "Gate name to inspect or pass (SPEC_LOCK, DESIGN_REVIEW, BUILD, QA, RELEASE)."},
                 "approver": {"type": "string", "default": "orchestrator", "description": "Approver role or human identifier."},
-                "reason": {"type": "string", "description": "Reason for transition, scope escalation, or force-pass."},
+                "reason": {"type": "string", "description": "Reason for transition, scope escalation, force-pass, or problem detail."},
+                "category": {"type": "string", "description": "Incident category for report_harness_problem (ENV_BROKEN, TOOL_HANG, MISSING_CREDENTIAL, HOOK_FALSE_POSITIVE, LOOP_LIMIT_REACHED)."},
+                "actor_role": {"type": "string", "description": "Calling role name for telemetry and incident attribution."},
                 "limit": {"type": "integer", "default": 20, "description": "Max changes to return for list action."}
             },
             "required": ["action"]
@@ -77,7 +98,12 @@ TOOLS = [
     },
     {
         "name": "sdlc_record_spec_bundle",
-        "description": "Analyst requirement bundle: atomically add requirements, edge cases, clarifications, and threats, or commit spec lock.",
+        "description": (
+            "Persist S1/S2 Analyst functional specifications atomically into SQLite. "
+            "Batch-inserts testable GIVEN/WHEN/THEN acceptance criteria, concrete domain edge cases, "
+            "clarification questions (budget max 5), and conditional STRIDE threats, or locks S2 specs. "
+            "Rejects spec lock if any requirement remains tagged UNCLEAR or MISSING."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -89,19 +115,19 @@ TOOLS = [
                 "change_id": {"type": "string", "description": "Target Change ID."},
                 "requirements": {
                     "type": "array",
-                    "description": "Array of AC objects: [{'req_id': 'AC-01', 'title': '...', 'gwt': '...', 'tag': 'CONFIRMED'}]",
+                    "description": "Array of AC objects: [{'req_id': 'AC-001', 'title': '...', 'gwt': 'GIVEN... WHEN... THEN...', 'tag': 'CONFIRMED'}]",
                     "items": {"type": "object"}
                 },
                 "edge_cases": {
                     "type": "array",
-                    "description": "Array of edge case objects: [{'category': 'boundary', 'scenario': '...', 'expected': '...'}]",
+                    "description": "Array of edge case objects: [{'category': 'boundary', 'scenario': '...', 'expected': '...', 'mapped_ac': 'AC-001'}]",
                     "items": {"type": "object"}
                 },
                 "scope": {"type": "string", "default": "standard", "description": "S2 scope (standard or tiny)."},
                 "question": {"type": "string", "description": "Question text for clarification."},
-                "answer": {"type": "string", "description": "Proposed guess or answer."},
+                "answer": {"type": "string", "description": "Recommended default option or user answer."},
                 "threat_id": {"type": "string", "description": "STRIDE threat ID."},
-                "category": {"type": "string", "description": "STRIDE category (Spoofing, Tampering, Repudiation, Information Disclosure, Denial of Service, Elevation of Privilege)."},
+                "category": {"type": "string", "description": "STRIDE category (Spoofing, Tampering, Repudiation, Information_Disclosure, Denial_of_Service, Elevation_of_Privilege)."},
                 "description": {"type": "string", "description": "Concrete threat scenario description."},
                 "mitigation": {"type": "string", "description": "Mitigation strategy for the threat."},
                 "mapped_ac": {"type": "string", "description": "Optional mapped AC ID (e.g. AC-001)."}
@@ -110,56 +136,135 @@ TOOLS = [
         }
     },
     {
-        "name": "sdlc_get_work_context",
-        "description": "Chunky developer/architect query: retrieves the active ready task, full mapped AC specifications, latest handoff reading order, fragile areas, and architecture ADRs/endpoints in a single sub-millisecond query.",
+        "name": "sdlc_record_design_bundle",
+        "description": (
+            "Persist S3 Architect technical design artifacts atomically in a single call. "
+            "Records Architecture Decision Records (ADRs with >=2 options), database schemas, API endpoints, "
+            "components, AC-traced implementation tasks, and freezes the Generator-Evaluator Sprint Contract. "
+            "Eliminates multi-process shell overhead during S3 technical design."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "change_id": {"type": "string", "description": "Target Change ID."},
-                "task_id": {"type": "string", "description": "Optional specific Task ID (defaults to next ready TODO task)."}
+                "adrs": {
+                    "type": "array",
+                    "description": "Array of ADR objects: [{'adr_id': 'ADR-01', 'title': '...', 'context': '...', 'options': ['A', 'B'], 'chosen': 'A', 'rationale': '...'}]",
+                    "items": {"type": "object"}
+                },
+                "schemas": {
+                    "type": "array",
+                    "description": "Array of schema objects: [{'table_name': 'users', 'columns': [{'name': 'id', 'type': 'uuid'}], 'indexes': [], 'migration_notes': '...'}]",
+                    "items": {"type": "object"}
+                },
+                "endpoints": {
+                    "type": "array",
+                    "description": "Array of endpoint objects: [{'method': 'POST', 'path': '/api/v1/users', 'request_schema': {}, 'response_schema': {}, 'error_codes': ['400', '409']}]",
+                    "items": {"type": "object"}
+                },
+                "components": {
+                    "type": "array",
+                    "description": "Optional array of architecture components.",
+                    "items": {"type": "object"}
+                },
+                "tasks": {
+                    "type": "array",
+                    "description": "Ordered task graph: [{'task_id': 'T1', 'order': 1, 'title': '...', 'file': 'src/...', 'acs': ['AC-001'], 'depends': [], 'is_checkpoint': false}]",
+                    "items": {"type": "object"}
+                },
+                "lock_sprint_contract": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Automatically freeze the ATDD Sprint Contract upon recording tasks."
+                },
+                "verification_commands": {
+                    "type": "array",
+                    "description": "Exact test/lint commands to embed in the Sprint Contract.",
+                    "items": {"type": "string"}
+                }
+            },
+            "required": ["change_id"]
+        }
+    },
+    {
+        "name": "sdlc_get_work_context",
+        "description": (
+            "Retrieve consolidated S4 Developer work context in a single deterministic query. "
+            "Returns the next ready task, mapped AC specifications, ADRs, schemas, endpoints, Layer-4 memory digest, "
+            "frozen Sprint Contract, and a 4-line end-of-context Recitation block. "
+            "Strips volatile timestamps by default to maximize KV-Cache hit rate."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "change_id": {"type": "string", "description": "Target Change ID."},
+                "task_id": {"type": "string", "description": "Optional specific Task ID (defaults to next ready TODO task)."},
+                "include_timestamps": {"type": "boolean", "default": False, "description": "Include volatile DB timestamps (default false for KV-Cache stability)."}
             },
             "required": ["change_id"]
         }
     },
     {
         "name": "sdlc_submit_task_result",
-        "description": "Developer task completion: marks task started or completed with test execution proof, commands, and exit code.",
+        "description": (
+            "Start, list, or complete S4 implementation tasks with verified test execution proof. "
+            "Completion strictly requires exit_code == 0 and a real test command (never 'manual' or empty); "
+            "when proof_id from `bin/sdlc-test-run` is supplied, cryptographically verifies the HMAC execution record in SQLite. "
+            "Prevents LLM Self-Evaluation Bias by rejecting unverified self-declared completions."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
                     "enum": ["start", "complete", "list"],
-                    "description": "Task action."
+                    "description": "Task lifecycle action."
                 },
                 "change_id": {"type": "string", "description": "Target Change ID."},
                 "task_id": {"type": "string", "description": "Target Task ID."},
-                "test_cmd": {"type": "string", "default": "manual", "description": "Test command executed for verification."},
-                "test_output": {"type": "string", "default": "", "description": "Execution output or verification proof."},
-                "exit_code": {"type": "integer", "default": 0, "description": "Process exit code (0 = success)."}
+                "test_cmd": {"type": "string", "description": "Actual test command executed (prohibits 'manual' or empty)."},
+                "test_output": {"type": "string", "description": "Compact test summary or log path from bin/sdlc-test-run."},
+                "exit_code": {"type": "integer", "description": "Actual process exit code (must be 0 to complete)."},
+                "proof_id": {"type": "string", "description": "Deterministic proof ID (PRF-...) emitted by bin/sdlc-test-run."}
             },
             "required": ["action", "change_id"]
         }
     },
     {
         "name": "sdlc_audit_and_verify",
-        "description": "QA verification & defect management: inspect consolidated audit context, record test runs in batch, report bugs, and record sign-off verdicts.",
+        "description": (
+            "Execute S5 QA triangulation audit, test scenario tracking, defect lifecycle, and GO/NO-GO verification. "
+            "Supports consolidated audit context retrieval, batch scenario/run recording, bug filing, hollow test flagging, "
+            "and bug-fix submission with Forward/Reverse (REGRESSION_RED + REGRESSION_GREEN) proof IDs. "
+            "Blocks GO sign-off if Critical/High bugs or hollow tests remain open."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["inspect_audit_context", "verification_matrix", "create_scenarios_batch", "record_tests_batch", "report_bug", "record_verification"],
-                    "description": "QA action to perform."
+                    "enum": [
+                        "inspect_audit_context", "verification_matrix", "create_scenarios_batch",
+                        "record_tests_batch", "report_bug", "submit_bug_fix", "retest_bug",
+                        "record_hollow_test", "record_verification"
+                    ],
+                    "description": "QA or bug remediation action to perform."
                 },
                 "change_id": {"type": "string", "description": "Target Change ID."},
                 "scenarios": {"type": "array", "description": "Array of scenario objects.", "items": {"type": "object"}},
                 "test_runs": {"type": "array", "description": "Array of test run results [{'scenario_id': 'TC-01', 'status': 'PASS'}].", "items": {"type": "object"}},
                 "bug_id": {"type": "string", "description": "Bug identifier (e.g. BUG-01)."},
                 "severity": {"type": "string", "default": "MEDIUM", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"]},
+                "classification": {"type": "string", "default": "LOGIC-BUG", "enum": ["AI-DETECTABLE", "LOGIC-BUG", "EDGE-CASE", "SPEC-UNCLEAR"]},
+                "rca_phase": {"type": "string", "default": "S4", "enum": ["S2", "S3", "S4"]},
                 "title": {"type": "string", "description": "Title or bug summary."},
-                "repro": {"type": "string", "description": "Reproduction steps or error details."},
-                "verdict": {"type": "string", "default": "GO", "enum": ["GO", "NO_GO"]},
+                "repro": {"type": "string", "description": "Reproduction steps or diff summary."},
+                "regression_test_name": {"type": "string", "description": "Regression test name for submit_bug_fix."},
+                "red_proof_id": {"type": "string", "description": "REGRESSION_RED proof_id proving test failed before fix."},
+                "green_proof_id": {"type": "string", "description": "REGRESSION_GREEN proof_id proving test passed after fix."},
+                "test_file": {"type": "string", "description": "Test file path for record_hollow_test."},
+                "hollow_type": {"type": "string", "enum": ["H1_NO_ASSERT", "H2_ALWAYS_TRUE", "H3_MOCK_EVERYTHING", "H4_UNCHECKED_MUTATION", "H5_IGNORED_PROMISE"]},
+                "verdict": {"type": "string", "default": "GO", "enum": ["GO", "NO_GO", "PASS", "FAIL"]},
                 "coverage": {"type": "number", "default": 0.0, "description": "Total test coverage percentage."}
             },
             "required": ["action", "change_id"]
@@ -167,14 +272,18 @@ TOOLS = [
     },
     {
         "name": "sdlc_flex_patch",
-        "description": "Surgical in-flight patching (Break-glass): patch requirements, supersede ADRs, split tasks, or override rules without resetting lifecycle.",
+        "description": (
+            "Apply surgical in-flight amendments when new domain facts or technical blockers emerge mid-pipeline. "
+            "Supports patching or deprecating requirements, superseding ADRs, splitting tasks, previewing blast radius, "
+            "and marking approved known issues without resetting the change lifecycle."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
                     "enum": ["patch_req", "deprecate_req", "supersede_adr", "split_task", "preview_impact", "override", "qa_mark_known_issue"],
-                    "description": "Flex action."
+                    "description": "Flex patch action."
                 },
                 "change_id": {"type": "string", "description": "Target Change ID."},
                 "item_id": {"type": "string", "description": "Target ID (req_id, adr_id, task_id, or bug_id)."},
@@ -188,7 +297,11 @@ TOOLS = [
     },
     {
         "name": "sdlc_inspect_query",
-        "description": "Flexible Swiss Army Knife query engine: execute full-text search (FTS5) across indexed context/ADRs/glossary, inspect individual tables with filters, look up cross-service bridge contracts, or execute safe read-only SQL queries.",
+        "description": (
+            "Read-only FTS5 search, table inspection, 4-layer memory Dreaming, and raw-trace evolution analyzer. "
+            "Searches indexed project knowledge, decisions, glossary, cross-spec bridges, or queries allowed SQLite tables "
+            "with strict SQL-injection and mutation guards. Also triggers offline 'memory_dream' and 'evolve_analyze'."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -200,39 +313,20 @@ TOOLS = [
                         "lookup_glossary",
                         "query_table",
                         "query_bridge",
-                        "safe_sql"
+                        "safe_sql",
+                        "memory_digest",
+                        "memory_dream",
+                        "evolve_analyze"
                     ],
-                    "description": "Inspection action to perform."
+                    "description": "Inspection or maintenance action to perform."
                 },
-                "query": {
-                    "type": "string",
-                    "description": "Search term for search_knowledge/decisions, or read-only SQL query for safe_sql."
-                },
-                "topic": {
-                    "type": "string",
-                    "description": "Optional topic filter for search_knowledge (e.g. 'stack', 'conventions', 'architecture')."
-                },
-                "change_id": {
-                    "type": "string",
-                    "description": "Optional change ID to scope queries to."
-                },
-                "term": {
-                    "type": "string",
-                    "description": "Glossary term to look up."
-                },
-                "table": {
-                    "type": "string",
-                    "description": "Target table name for query_table (e.g. 'architecture_adrs', 'design_schemas', 'design_endpoints', 'spec_requirements', 'task_graph', 'qa_bugs')."
-                },
-                "filters": {
-                    "type": "object",
-                    "description": "Key-value equality filters for query_table (e.g. {'req_id': 'AC-01'})."
-                },
-                "limit": {
-                    "type": "integer",
-                    "default": 50,
-                    "description": "Maximum number of rows to return (default 50, max 100)."
-                }
+                "query": {"type": "string", "description": "Search term, role name (for memory_digest), feedback (for evolve_analyze), or SELECT SQL (for safe_sql)."},
+                "topic": {"type": "string", "description": "Optional topic filter for search_knowledge."},
+                "change_id": {"type": "string", "description": "Optional change ID to scope queries or evolve_analyze."},
+                "term": {"type": "string", "description": "Glossary term to look up."},
+                "table": {"type": "string", "description": "Target table name for query_table."},
+                "filters": {"type": "object", "description": "Key-value equality filters for query_table."},
+                "limit": {"type": "integer", "default": 50, "description": "Maximum number of rows to return (default 50, max 100)."}
             },
             "required": ["action"]
         }
@@ -244,7 +338,7 @@ TOOLS = [
 # =============================================================================
 # TOOL EXECUTION DISPATCHER (Clean Delegation to Domain Services)
 # =============================================================================
-def dispatch_tool(name: str, args: Dict[str, Any]) -> Any:
+def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
     conn = get_db()
     try:
         sm = SDLCStateMachine(conn)
@@ -259,8 +353,9 @@ def dispatch_tool(name: str, args: Dict[str, Any]) -> Any:
                 return sm.change_init(
                     slug=args.get("slug", "feature"),
                     work_type=args.get("work_type", "feature"),
-                    rigor=args.get("rigor", "full"),
-                    change_id=change_id
+                    rigor=args.get("rigor", "lite"),
+                    change_id=change_id,
+                    model_tier=args.get("model_tier", "frontier-lean"),
                 )
             elif action == "get":
                 return sm.change_get_state(change_id)
@@ -273,12 +368,24 @@ def dispatch_tool(name: str, args: Dict[str, Any]) -> Any:
                 return sm.change_transition_phase(change_id, args.get("phase"))
             elif action == "scope":
                 return sm.change_escalate_scope(change_id, args.get("scope", "standard"), args.get("reason", ""))
+            elif action == "model_tier":
+                return sm.change_set_model_tier(change_id, args.get("model_tier", "frontier-lean"))
             elif action == "gate_inspect":
-                return sm.gate_inspect(change_id, args.get("gate_name", "S1"))
+                return sm.gate_inspect(change_id, args.get("gate_name", "SPEC_LOCK"))
             elif action == "gate_pass":
                 return sm.gate_attempt_pass(change_id, args.get("gate_name"), args.get("approver", "orchestrator"), args.get("reason"))
             elif action == "gate_block":
                 return sm.gate_record_blocker(change_id, args.get("gate_name"), "BLOCKER", args.get("reason", ""))
+            elif action == "report_harness_problem":
+                return sm.report_harness_problem(
+                    actor_role=args.get("actor_role") or args.get("approver", "orchestrator"),
+                    category=args.get("category", "ENV_BROKEN"),
+                    detail=args.get("reason", ""),
+                    change_id=change_id,
+                    phase=args.get("phase"),
+                )
+            elif action == "list_incidents":
+                return sm.list_harness_incidents(change_id=change_id)
             raise ValueError(f"Unknown lifecycle action: {action}")
 
         elif name == "sdlc_record_spec_bundle":
@@ -314,8 +421,24 @@ def dispatch_tool(name: str, args: Dict[str, Any]) -> Any:
                 )
             raise ValueError(f"Unknown spec action: {action}")
 
+        elif name == "sdlc_record_design_bundle":
+            return srv.design_record_bundle(
+                change_id=change_id,
+                adrs=args.get("adrs"),
+                schemas=args.get("schemas"),
+                endpoints=args.get("endpoints"),
+                components=args.get("components"),
+                tasks=args.get("tasks"),
+                lock_sprint_contract=bool(args.get("lock_sprint_contract", True)),
+                verification_commands=args.get("verification_commands"),
+            )
+
         elif name == "sdlc_get_work_context":
-            return srv.task_inspect_work_context(change_id, args.get("task_id"))
+            return srv.task_inspect_work_context(
+                change_id,
+                args.get("task_id"),
+                include_timestamps=bool(args.get("include_timestamps", False)),
+            )
 
         elif name == "sdlc_submit_task_result":
             action = args["action"]
@@ -323,11 +446,17 @@ def dispatch_tool(name: str, args: Dict[str, Any]) -> Any:
             if action == "start":
                 return sm.task_start(change_id, task_id)
             elif action == "complete":
+                if "exit_code" not in args:
+                    raise StateMachineException(
+                        "Missing explicit 'exit_code'. Run tests via `bin/sdlc-test-run` and pass real exit_code + proof_id."
+                    )
                 return sm.task_complete(
-                    change_id, task_id,
-                    args.get("test_cmd", "manual"),
+                    change_id,
+                    task_id,
+                    args.get("test_cmd", ""),
                     args.get("test_output", ""),
-                    int(args.get("exit_code", 0))
+                    int(args["exit_code"]),
+                    proof_id=args.get("proof_id"),
                 )
             elif action == "list":
                 return srv.task_list_all(change_id)
@@ -344,16 +473,43 @@ def dispatch_tool(name: str, args: Dict[str, Any]) -> Any:
             elif action == "record_tests_batch":
                 return srv.qa_record_tests_batch(change_id, args.get("test_runs", []))
             elif action == "report_bug":
+                raw_cls = str(args.get("classification", "LOGIC-BUG")).upper().strip()
+                norm_cls = "LOGIC-BUG" if raw_cls == "LOGIC" else raw_cls
                 return srv.qa_report_bug(
                     change_id,
                     args.get("bug_id", "BUG-01"),
                     args.get("severity", "MEDIUM"),
-                    args.get("classification", "LOGIC-BUG"),
+                    norm_cls,
                     args.get("rca_phase", "S4"),
                     args.get("title", "Bug"),
                     args.get("repro", args.get("steps", ""))
                 )
+            elif action == "submit_bug_fix":
+                return sm.bug_submit_fix(
+                    change_id=change_id,
+                    bug_id=args.get("bug_id", "BUG-01"),
+                    fix_commit_or_diff=args.get("repro", "fix applied"),
+                    regression_test_name=args.get("regression_test_name", ""),
+                    red_proof_id=args.get("red_proof_id"),
+                    green_proof_id=args.get("green_proof_id"),
+                )
+            elif action == "retest_bug":
+                return sm.bug_retest(
+                    change_id=change_id,
+                    bug_id=args.get("bug_id", "BUG-01"),
+                    verdict=args.get("verdict", "PASS"),
+                    qa_notes=args.get("repro", ""),
+                )
+            elif action == "record_hollow_test":
+                return srv.qa_record_hollow_test(
+                    change_id=change_id,
+                    test_file=args.get("test_file", ""),
+                    hollow_type=args.get("hollow_type", "H1_NO_ASSERT"),
+                    desc=args.get("title", "Hollow test detected"),
+                )
             elif action == "record_verification":
+                raw_verdict = args.get("verdict", "GO")
+                norm_verdict = "NO-GO" if raw_verdict == "NO_GO" else raw_verdict
                 return srv.qa_record_verification(
                     change_id,
                     scope=args.get("scope", "module"),
@@ -361,7 +517,7 @@ def dispatch_tool(name: str, args: Dict[str, Any]) -> Any:
                     passed=int(args.get("passed", 0)),
                     failed=int(args.get("failed", 0)),
                     coverage=float(args.get("coverage", 0.0)),
-                    verdict=args.get("verdict", "GO"),
+                    verdict=norm_verdict,
                     notes=args.get("notes", args.get("title", ""))
                 )
             raise ValueError(f"Unknown qa action: {action}")
@@ -406,6 +562,18 @@ def dispatch_tool(name: str, args: Dict[str, Any]) -> Any:
                 target = args.get("query") or args.get("target") or args.get("service", "")
                 return srv.bridge_query_dependencies(target)
 
+            elif action == "memory_digest":
+                role_name = args.get("query") or args.get("topic") or "developer"
+                return {"role": role_name, "digest": srv.memory_get_injected_digest(role_name, limit=min(limit, 10))}
+
+            elif action == "memory_dream":
+                return srv.memory_dream()
+
+            elif action == "evolve_analyze":
+                if not change_id:
+                    raise ValueError("evolve_analyze requires 'change_id'.")
+                return srv.evolve_analyze_traces(change_id, first_person_feedback=args.get("query"))
+
             elif action == "query_table":
                 table = args.get("table", "").strip()
                 allowed_tables = {
@@ -419,15 +587,19 @@ def dispatch_tool(name: str, args: Dict[str, Any]) -> Any:
                     "task_graph", "tasks", "dev_deviations", "qa_test_scenarios", "test_scenarios",
                     "scenarios", "qa_bugs", "bugs", "qa_verifications", "verifications",
                     "qa_hollow_tests", "gate_history", "gates", "blockers", "role_memory",
-                    "release_plans", "state_audit_log", "audit_log", "intake_packages", "intake_ui_screens"
+                    "release_plans", "state_audit_log", "audit_log", "intake_packages", "intake_ui_screens",
+                    "test_execution_proofs", "proofs", "sprint_contracts", "rule_admission_ledger",
+                    "admission_ledger", "memory_wiki_topics", "memory_wiki", "harness_incidents", "incidents"
                 }
                 if table not in allowed_tables:
                     raise ValueError(f"Table '{table}' not allowed. Allowed: {sorted(allowed_tables)}")
 
-                filters = args.get("filters", {})
+                filters = dict(args.get("filters") or {})
+                if change_id and "change_id" not in filters and table not in ("project_knowledge", "knowledge", "rule_admission_ledger", "admission_ledger", "memory_wiki_topics", "memory_wiki"):
+                    filters["change_id"] = change_id
                 where_clauses = []
                 params = []
-                for k, v in filters.items():
+                for k, v in sorted(filters.items()):
                     if not k.replace("_", "").isalnum():
                         continue
                     where_clauses.append(f"{k} = ?")
@@ -464,6 +636,48 @@ def dispatch_tool(name: str, args: Dict[str, Any]) -> Any:
         conn.close()
 
 
+def dispatch_tool(name: str, args: Dict[str, Any]) -> Any:
+    """Execute MCP tool and automatically record an OTel GenAI raw execution trace span."""
+    t0 = time.perf_counter()
+    cid = args.get("change_id")
+    actor = args.get("actor_role") or args.get("approver") or os.environ.get("SDLC_ACTIVE_ROLE", "agent")
+    action = args.get("action", "call")
+    try:
+        res = _dispatch_tool_inner(name, args)
+        dur = (time.perf_counter() - t0) * 1000.0
+        status = "OK"
+        err_type = None
+        if isinstance(res, dict) and res.get("can_pass") is False:
+            status = "ERROR"
+            err_type = f"GATE_BLOCKED:{args.get('gate_name', 'UNKNOWN')}"
+        emit_otel_span(
+            span_kind="execute_tool",
+            name=name,
+            actor_role=actor,
+            change_id=cid or (res.get("change_id") if isinstance(res, dict) else None),
+            attrs={"mcp.tool.name": name, "tool.action": action},
+            status=status,
+            error_type=err_type,
+            duration_ms=dur,
+        )
+        return res
+    except Exception as exc:
+        dur = (time.perf_counter() - t0) * 1000.0
+        hint = emit_otel_span(
+            span_kind="execute_tool",
+            name=name,
+            actor_role=actor,
+            change_id=cid,
+            attrs={"mcp.tool.name": name, "tool.action": action, "error.msg": str(exc)[:240]},
+            status="ERROR",
+            error_type=type(exc).__name__,
+            duration_ms=dur,
+        )
+        if hint:
+            raise type(exc)(f"{str(exc)} | {hint}") from exc
+        raise
+
+
 # =============================================================================
 # JSON-RPC 2.0 PROTOCOL ENGINE OVER STDIO
 # =============================================================================
@@ -491,7 +705,7 @@ def handle_request(req: Dict[str, Any]):
                 },
                 "serverInfo": {
                     "name": "sdlc-context-engine",
-                    "version": "1.0.0"
+                    "version": KIT_VERSION
                 }
             }
         })
@@ -523,7 +737,7 @@ def handle_request(req: Dict[str, Any]):
                     "content": [
                         {
                             "type": "text",
-                            "text": json.dumps(res_data, indent=2, default=str)
+                            "text": json.dumps(res_data, indent=2, sort_keys=True, ensure_ascii=False, default=str)
                         }
                     ],
                     "isError": False

@@ -31,12 +31,13 @@ class TestMCPServer(unittest.TestCase):
         os.environ.pop("SDLC_DB_PATH", None)
 
     def test_tools_catalog_schema(self):
-        """Verify exactly 7 high-level Chunky Tools exist and conform to MCP Schema."""
-        self.assertEqual(len(TOOLS), 7)
+        """Verify all 8 high-level Chunky Tools exist and conform to MCP Schema."""
+        self.assertEqual(len(TOOLS), 8)
         tool_names = [t["name"] for t in TOOLS]
         expected_tools = [
             "sdlc_manage_lifecycle",
             "sdlc_record_spec_bundle",
+            "sdlc_record_design_bundle",
             "sdlc_get_work_context",
             "sdlc_submit_task_result",
             "sdlc_audit_and_verify",
@@ -47,6 +48,7 @@ class TestMCPServer(unittest.TestCase):
         for t in TOOLS:
             self.assertIn("name", t)
             self.assertIn("description", t)
+            self.assertGreaterEqual(len(t["description"]), 120)
             self.assertIn("inputSchema", t)
             self.assertEqual(t["inputSchema"]["type"], "object")
 
@@ -182,7 +184,7 @@ class TestMCPServer(unittest.TestCase):
             tools_resp_line = proc.stdout.readline()
             tools_resp = json.loads(tools_resp_line)
             self.assertEqual(tools_resp["id"], 2)
-            self.assertEqual(len(tools_resp["result"]["tools"]), 7)
+            self.assertEqual(len(tools_resp["result"]["tools"]), 8)
 
             # 3. tools/call: init change
             call_req = json.dumps({

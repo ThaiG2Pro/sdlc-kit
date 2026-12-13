@@ -1,27 +1,18 @@
-# {{PROJECT_TITLE}} — SDLC Kit (Antigravity)
+# {{PROJECT_TITLE}} — SDLC Kit v3.0 (Antigravity)
 
-Lean, high-velocity SDLC harness backed by the **SQLite Context Engine** (MCP `sdlc_*` tools, ~1.5ms; CLI fallback `bin/sdlc-ctx`).
+Lean, scientific multi-target SDLC harness backed by the **SQLite Context Engine** (8 Chunky MCP `sdlc_*` tools, ~1.5ms; CLI `bin/sdlc-ctx`). See root [AGENTS.md](./AGENTS.md) for the complete compressed skill index and verified harness commands.
 
-## 1. Execution Modes
-- **Interactive (Default & Preferred)**: Switch directly to `/agents <role>` (`analyst`, `architect`, `developer`, `qa`, `onboarder`, `intake`, `context-refresh`) to collaborate in real time.
-- **Orchestrated**: Use `sdlc-full` (feature/cr/rebuild: S1→S6) or `sdlc-fast` (bugfix/hotfix: S4→S5→S6). Only spawn subagents (`invoke_subagent`) when the user explicitly requests autonomous batch execution.
+## 1. Execution Modes (`model_tier: frontier-lean` Default)
+- **Interactive (Default)**: Switch to `/agents <role>` (`analyst`, `architect`, `developer`, `qa`, `onboarder`, `intake`, `context-refresh`).
+- **Orchestrated**: Use `sdlc-full` (feature/cr/rebuild) or `sdlc-fast` (bugfix/hotfix). In `frontier-lean`, `scope=tiny` and `bugfix` avoid unnecessary 4-role handoff overhead while keeping deterministic test proofs and QA gates intact.
 
 ## 2. Core Invariants
-1. **Only `developer` writes product code** (`src/**`, `app/**`, `lib/**`). All other roles are read-only on product source.
-2. **Context Engine = Single Source of Truth**: Read/write state, specs, ADRs, tasks, and QA via MCP `sdlc_*` tools. Do not maintain legacy markdown baton files (`_handoff.md`, `_state.json`, `_decisions.jsonl`).
-3. **Engine Isolation**: Domain roles never read `.agents/engine/**`, `bin/**`, `.agents/tools/**`, or SQLite metadata (`PRAGMA`, `sqlite_master`).
-4. **Human Supremacy**: Never self-answer clarifications or self-approve gates in interactive mode.
+1. **Code-Over-Docs Precedence (Xu & Wu)**: Live source code wins over stale `context/*.md` or `docs/` unless marked `[MIGRATION_TARGET]`; report conflicts at the end.
+2. **Deterministic Guards**: Write-fence (`check-write-path.py`), shell guard (`check-shell-command.py`), secret & Engine Isolation (`check-read-and-secrets.py`), fast syntax lint (`post-edit-fast-lint.py`), and Stop loop-limit (`verify-stop-gate.py`) run in `.agents/hooks.json`.
+3. **8 Chunky MCP Tools**: `sdlc_manage_lifecycle` · `sdlc_record_spec_bundle` · `sdlc_record_design_bundle` · `sdlc_get_work_context` · `sdlc_submit_task_result` · `sdlc_audit_and_verify` · `sdlc_flex_patch` · `sdlc_inspect_query`.
+4. **Human Supremacy**: Never self-answer high-risk clarifications, self-approve interactive gates, or auto-apply evolution proposals.
 
-## 3. MCP Tools (7 Chunky Tools)
-1. `sdlc_manage_lifecycle` — init, status, list, transition (`S1`–`S6`), `gate_inspect`, `gate_pass`.
-2. `sdlc_record_spec_bundle` — batch insert ACs, edge cases, clarifications, STRIDE threats, `commit_spec_lock`.
-3. `sdlc_get_work_context` — active task + mapped ACs + ADRs + schemas in 1 call.
-4. `sdlc_submit_task_result` — `start`, `complete` (with `test_cmd` & `exit_code=0`), or `list` tasks.
-5. `sdlc_audit_and_verify` — QA audit context, batch test scenarios/runs, bug reports, GO/NO_GO verdict.
-6. `sdlc_flex_patch` — in-flight hot-patches (`patch_req`, `supersede_adr`, `split_task`, `preview_impact`, `qa_mark_known_issue`).
-7. `sdlc_inspect_query` — FTS5 search (`search_knowledge`, `search_decisions`), table inspect, `safe_sql`.
-
-## 4. Surgical Context Reads (by Role)
+## 3. Surgical Context Reads (by Role)
 | File | Analyst | Architect | Developer | QA |
 |---|:-:|:-:|:-:|:-:|
 | `context/project.md` + `glossary.md` | ✓ | – | – | – |

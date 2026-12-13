@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""
+Unhobbling Audit & Leave-One-Out Pruning Tool (`bin/sdlc-unhobble`).
+
+Implements the Bitter Lesson / Unhobbling Protocol (Freehand arXiv:2612.02442 & Anthropic 12/2026):
+- Reads `.harness/manifest.yaml` `scaffolding_registry` (respecting `ablatable: false` hard security fences).
+- Phase A (`--check`): checks 90-day audit schedule, >80% line-budget skills (>400 lines), and raw traces
+  for dead skills (0% usage) or noisy hooks (>15% deny rate).
+- Phase B (`--ablate <SCAF-ID>`): outputs the deterministic leave-one-out verdict rule
+  (delta pass^k >= 0 AND L == 0 AND cost/latency drops => PRUNE).
+"""
+
+import collections
+import json
+import os
+import re
+import sys
+from datetime import date
+from typing import Any, Dict, List
+
+
+def parse_manifest_simple(path: str) -> Dict[str, Any]:
+    """Minimal zero-dependency parser for `.harness/manifest.yaml` top-level keys & scaffolding_registry."""
+    data: Dict[str, Any] = {"scaffolding_registry": []}
+    if not os.path.isfile(path):
+        return data
+    cur_item = None
+    for raw in open(path, "r", encoding="utf-8"):
+        line = raw.rstrip("\n")
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("- id:"):
+            if cur_item:
+                data["scaffolding_registry"].append(cur_item)
+            cur_item = {"id": stripped.split(":", 1)[1].strip().strip('"').strip("'")}
+        elif cur_item is not None and line.startswith("    ") and ":" in stripped:
+            k, v = stripped.split(":", 1)
+            val = v.strip().strip('"').strip("'")
+            if val in ("true", "false"):
+                val = val == "true"
+            cur_item[k.strip()] = val
+        elif not line.startswith(" ") and ":" in stripped:
+            if cur_item:
+                data["scaffolding_registry"].append(cur_item)
+                cur_item = None
+            k, v = stripped.split(":", 1)
+            val = v.strip().strip('"').strip("'")
+            if val:
+                data[k.strip()] = val
+    if cur_item:
+        data["scaffolding_registry"].append(cur_item)
+    return data
+
+
+def audit_unhobble(repo_root: str) -> Dict[str, Any]:
+    manifest_path = os.path.join(repo_root, ".harness", "manifest.yaml")
+    if not os.path.isfile(manifest_path):
+        manifest_path = os.path.join(repo_root, "kit", "canonical", "harness", "manifest.yaml")
+    manifest = parse_manifest_simple(manifest_path)
+
+    today = date.today().isoformat()
+    next_due = manifest.get("next_scheduled_audit", "")
+    overdue = bool(next_due and today > next_due)
+
+    ablatable = [x for x in manifest["scaffolding_registry"] if x.get("ablatable") is True]
+    protected = [x for x in manifest["scaffolding_registry"] if x.get("ablatable") is False]
+
+    # Check skills approaching 80% of 500-line budget (>400 lines)
+    bloated_skills: List[Dict[str, Any]] = []
+    for base in ("kit/shared/skills", "kit/shared/stacks", ".agents/skills"):
+        full = os.path.join(repo_root, base)
+        if not os.path.isdir(full):
+            continue
+        for dp, _, fns in os.walk(full):
+            if "SKILL.md" in fns:
+                p = os.path.join(dp, "SKILL.md")
+                lcnt = len(open(p, "r", encoding="utf-8", errors="replace").read().splitlines())
+                if lcnt > 400:
+                    bloated_skills.append({"path": os.path.relpath(p, repo_root), "lines": lcnt})
+
+    # Inspect trace deny rates
+    traces_dir = os.path.join(repo_root, ".sdlc", "traces")
+    hook_totals: Dict[str, int] = collections.Counter()
+    hook_denies: Dict[str, int] = collections.Counter()
+    if os.path.isdir(traces_dir):
+        for fn in os.listdir(traces_dir):
+            if not fn.endswith(".jsonl"):
+                continue
+            try:
+                for raw in open(os.path.join(traces_dir, fn), "r", encoding="utf-8"):
+                    rec = json.loads(raw)
+                    if rec.get("span_kind") == "hook_guard":
+                        nm = rec.get("name", "unknown")
+                        hook_totals[nm] += 1
+                        if (rec.get("attrs") or {}).get("hook.decision") == "deny":
+                            hook_denies[nm] += 1
+            except Exception:
+                continue
+
+    noisy_hooks = [
+        {"hook": h, "deny_rate": round(hook_denies[h] / tot, 3), "total": tot}
+        for h, tot in hook_totals.items()
+        if tot >= 10 and (hook_denies[h] / tot) > 0.15
+    ]
+
+    return {
+        "ablatable_candidates": ablatable,
+        "audit_overdue": overdue,
+        "bloated_skills_over_400_lines": bloated_skills,
+        "manifest_path": os.path.relpath(manifest_path, repo_root) if os.path.isfile(manifest_path) else None,
+        "next_scheduled_audit": next_due,
+        "noisy_hooks": noisy_hooks,
+        "non_ablatable_security_fences": [x["id"] for x in protected],
+        "pruning_decision_rule": "PRUNE iff delta(pass^k) >= 0 AND L_policy == 0 AND (delta(tokens) < 0 OR delta(latency) < 0)",
+        "target_model_baseline": manifest.get("target_model_baseline"),
+    }
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if "-h" in args or "--help" in args:
+        print(
+            "Usage:\n"
+            "  bin/sdlc-unhobble --triage [--json] [repo_dir]          # Phase A: static + trace pre-screen\n"
+            "  bin/sdlc-unhobble --ablate <SCAF-ID> --runner '<cli>' --tasks <tasks.json>  # Phase B: live leave-one-out"
+        )
+        return 0
+
+    if "--ablate" in args:
+        idx = args.index("--ablate")
+        scaf_id = args[idx + 1] if idx + 1 < len(args) else ""
+        runner = args[args.index("--runner") + 1] if "--runner" in args and args.index("--runner") + 1 < len(args) else None
+        tasks = args[args.index("--tasks") + 1] if "--tasks" in args and args.index("--tasks") + 1 < len(args) else None
+        repo = os.getcwd()
+        res = audit_unhobble(repo)
+        if scaf_id in res["non_ablatable_security_fences"]:
+            sys.stderr.write(f"BLOCKED: '{scaf_id}' is marked ablatable: false (hard security fence) and cannot be pruned.\n")
+            return 2
+        if not runner or not tasks:
+            sys.stderr.write(
+                "Phase B Leave-One-Out Ablation requires a live LLM runner and task suite:\n"
+                f"  bin/sdlc-unhobble --ablate {scaf_id or '<SCAF-ID>'} --runner '<cli>' --tasks <tasks.json>\n"
+            )
+            return 2
+        import subprocess
+        eval_script = os.path.join(repo, ".harness", "evals", "run_paired_eval.py")
+        if not os.path.isfile(eval_script):
+            eval_script = os.path.join(repo, "kit", "canonical", "harness", "evals", "run_paired_eval.py")
+        proc = subprocess.run(
+            ["python3", eval_script, "--runner", runner, "--tasks", tasks, "--json"],
+            capture_output=True, text=True,
+        )
+        print(json.dumps({
+            "mode": "PHASE_B_LIVE_ABLATION",
+            "scaffolding_id": scaf_id,
+            "runner": runner,
+            "eval_exit_code": proc.returncode,
+            "eval_output": proc.stdout.strip(),
+            "decision_rule": res["pruning_decision_rule"],
+        }, indent=2, sort_keys=True))
+        return proc.returncode
+
+    repo = next((os.path.abspath(a) for a in args if not a.startswith("-")), os.getcwd())
+    res = audit_unhobble(repo)
+    res["mode"] = "PHASE_A_STATIC_TRACE_TRIAGE"
+    if "--json" in args:
+        print(json.dumps(res, indent=2, sort_keys=True))
+    else:
+        print(f"  SDLC Unhobbling Audit [Phase A Triage] — baseline: {res['target_model_baseline']}")
+        print(f"  Next scheduled audit: {res['next_scheduled_audit']} ({'OVERDUE' if res['audit_overdue'] else 'ON SCHEDULE'})")
+        print(f"  Protected security fences (non-ablatable): {len(res['non_ablatable_security_fences'])}")
+        print(f"  Ablatable process candidates: {len(res['ablatable_candidates'])}")
+        for c in res["ablatable_candidates"]:
+            print(f"    • {c['id']} ({c.get('layer')}) — {c.get('failure_mode_addressed', '')}")
+        print(f"  Skills >400 lines: {len(res['bloated_skills_over_400_lines'])} | Noisy hooks (>15% deny): {len(res['noisy_hooks'])}")
+        print(f"  Rule: {res['pruning_decision_rule']}")
+        print("  ℹ For Phase B live ablation, run: bin/sdlc-unhobble --ablate <SCAF-ID> --runner '<cli>' --tasks <tasks.json>")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

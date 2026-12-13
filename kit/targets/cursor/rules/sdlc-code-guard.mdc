@@ -1,0 +1,15 @@
+---
+description: File-scoped S4/S5 code and test verification reminder for Cursor (complements AGENTS.md without duplicating root rules)
+globs:
+  - "src/**/*"
+  - "app/**/*"
+  - "lib/**/*"
+  - "tests/**/*"
+  - "test/**/*"
+alwaysApply: false
+---
+
+# SDLC Scoped Code & Test Rule
+- When modifying code or tests during an active SDLC change, execute tests via `bin/sdlc-test-run --change "<id>" --failfast -- <test_cmd>` to generate an HMAC `proof_id`.
+- Include `AC-xxx` IDs in test names and verify zero hollow tests via `check_test_legality.py`.
+- Follow existing live source conventions over stale docs unless a block is marked `[MIGRATION_TARGET]`.

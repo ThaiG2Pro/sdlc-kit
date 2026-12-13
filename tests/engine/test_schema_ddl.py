@@ -54,6 +54,13 @@ EXPECTED_TABLES = {
     "qa_hollow_tests",
     # Audit
     "state_audit_log",
+    # Domain 9 (v3.0 Scientific Harness)
+    "test_execution_proofs",
+    "sprint_contracts",
+    "rule_admission_ledger",
+    "memory_wiki_topics",
+    "memory_wiki_fts",
+    "harness_incidents",
 }
 
 

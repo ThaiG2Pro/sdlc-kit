@@ -1,5 +1,23 @@
 {
-  "sdlc-shell-guard": {
+  "sdlc-session-start": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/agents/scripts/check-kit-version.py\" .agents",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/agents/scripts/agent-spawn-context.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "sdlc-pre-tool-guards": {
     "PreToolUse": [
       {
         "matcher": "run_command",
@@ -8,6 +26,53 @@
             "type": "command",
             "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/agents/scripts/check-shell-command.py\"",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/agents/scripts/check-write-path.py\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/agents/scripts/check-read-and-secrets.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "sdlc-post-edit-lint": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/agents/scripts/post-edit-fast-lint.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "sdlc-stop-gate": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/agents/scripts/verify-stop-gate.py\"",
+            "timeout": 10
           }
         ]
       }

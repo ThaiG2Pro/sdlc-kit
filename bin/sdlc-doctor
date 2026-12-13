@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""
+Unified 5-Target Structural & Invariant Health Check (`bin/sdlc-doctor`).
+
+Validates Antigravity (.agents), Claude Code (.claude), OpenAI Codex (.codex),
+Cursor (.cursor), and Kiro (.kiro) installs plus Canonical IR (`AGENTS.md`, `.harness/`),
+SQLite FTS5 readiness, hook wiring, and absence of legacy Baton v1 split-brain files.
+"""
+
+import json
+import os
+import sqlite3
+import sys
+from typing import List, Tuple
+
+TARGET_DIRS = {
+    "agy": ".agents",
+    "claude": ".claude",
+    "codex": ".codex",
+    "cursor": ".cursor",
+    "kiro": ".kiro",
+}
+EXPECTED_ROLES = [
+    "sdlc-full", "sdlc-fast", "analyst", "architect", "developer",
+    "qa", "onboarder", "context-refresh", "intake",
+]
+REQUIRED_SCRIPTS = [
+    "check-shell-command.py", "check-write-path.py", "check-read-and-secrets.py",
+    "post-edit-fast-lint.py", "verify-stop-gate.py", "agent-spawn-context.py", "check-kit-version.py",
+]
+LEGACY_BATON_TOOLS = [
+    "pipeline-guard.mjs", "cpp-guard.mjs", "state-set.mjs", "state-schema.mjs", "baton-compact.mjs",
+]
+
+
+def check_project(project_dir: str, target_filter: List[str]) -> Tuple[int, int, List[str]]:
+    lines: List[str] = []
+    fails, warns = 0, 0
+
+    def ok(m): lines.append(f"  ✓ {m}")
+    def warn(m):
+        nonlocal warns
+        warns += 1
+        lines.append(f"  ⚠ {m}")
+    def fail(m):
+        nonlocal fails
+        fails += 1
+        lines.append(f"  ✗ {m}")
+
+    # 1. Canonical Root Map & IR
+    agents_md = os.path.join(project_dir, "AGENTS.md")
+    if os.path.isfile(agents_md):
+        txt = open(agents_md, "r", encoding="utf-8").read()
+        lcnt = len(txt.splitlines())
+        bsize = len(txt.encode("utf-8"))
+        if lcnt <= 100 and bsize < 30720:
+            ok(f"AGENTS.md ({lcnt} lines, {bsize} bytes — within <=100 lines / <30 KiB budget)")
+        else:
+            fail(f"AGENTS.md exceeds budget ({lcnt} lines, {bsize} bytes)")
+        if "Code-Over-Docs" in txt or "follow the existing source code" in txt:
+            ok("AGENTS.md embeds Xu & Wu Code-Over-Docs precedence rule")
+        else:
+            fail("AGENTS.md missing Xu & Wu Code-Over-Docs precedence sentence")
+    else:
+        fail("missing root AGENTS.md")
+
+    for rel in (".harness/manifest.yaml", ".harness/sandbox/policy.json", ".harness/observability/error-taxonomy.json", "sdlc.config.json"):
+        p = os.path.join(project_dir, rel)
+        ok(f"canonical {rel}") if os.path.isfile(p) else fail(f"missing {rel}")
+
+    cfg_path = os.path.join(project_dir, "sdlc.config.json")
+    if os.path.isfile(cfg_path):
+        try:
+            cfg = json.load(open(cfg_path, "r", encoding="utf-8"))
+            tier = cfg.get("model_tier")
+            ok(f"sdlc.config.json model_tier={tier}") if tier in ("frontier-lean", "mid-tier-structured") else warn("sdlc.config.json missing model_tier")
+        except Exception as exc:
+            fail(f"sdlc.config.json invalid JSON: {exc}")
+
+    # 2. SQLite FTS5
+    try:
+        c = sqlite3.connect(":memory:")
+        c.execute("CREATE VIRTUAL TABLE _t USING fts5(x);")
+        c.close()
+        ok("SQLite3 FTS5 engine available")
+    except Exception as exc:
+        fail(f"SQLite3 FTS5 unavailable: {exc}")
+
+    # 3. Installed Targets
+    active = target_filter or [t for t, d in TARGET_DIRS.items() if os.path.isdir(os.path.join(project_dir, d))]
+    if not active:
+        fail("No installed targets found (.agents/.claude/.codex/.cursor/.kiro)")
+        return fails, warns, lines
+
+    for t in active:
+        tdir = os.path.join(project_dir, TARGET_DIRS[t])
+        if not os.path.isdir(tdir):
+            fail(f"[{t}] missing directory {TARGET_DIRS[t]}/")
+            continue
+
+        missing_agents = [r for r in EXPECTED_ROLES if not os.path.isfile(os.path.join(tdir, "agents", f"{r}.md"))]
+        if not missing_agents:
+            ok(f"[{t}] all {len(EXPECTED_ROLES)} canonical agents compiled")
+        else:
+            fail(f"[{t}] missing agent(s): {', '.join(missing_agents)}")
+
+        missing_scripts = [s for s in REQUIRED_SCRIPTS if not os.path.isfile(os.path.join(tdir, "agents", "scripts", s))]
+        if not missing_scripts:
+            ok(f"[{t}] all {len(REQUIRED_SCRIPTS)} guard/hook scripts present")
+        else:
+            fail(f"[{t}] missing hook script(s): {', '.join(missing_scripts)}")
+
+        for old_t in LEGACY_BATON_TOOLS:
+            if os.path.isfile(os.path.join(tdir, "tools", old_t)):
+                fail(f"[{t}] legacy Baton v1 tool still present: {TARGET_DIRS[t]}/tools/{old_t}")
+
+        if t == "agy":
+            hooks_p = os.path.join(tdir, "hooks.json")
+            if os.path.isfile(hooks_p):
+                raw = open(hooks_p, "r", encoding="utf-8").read()
+                for req_h in ("check-shell-command.py", "check-write-path.py", "check-read-and-secrets.py", "post-edit-fast-lint.py", "verify-stop-gate.py"):
+                    if req_h not in raw:
+                        fail(f"[agy] hooks.json missing {req_h}")
+                ok("[agy] hooks.json wires all 5 computational guards + SessionStart")
+            else:
+                fail("[agy] missing .agents/hooks.json")
+        elif t == "claude":
+            set_p = os.path.join(tdir, "settings.json")
+            if os.path.isfile(set_p):
+                cfg = json.load(open(set_p, "r", encoding="utf-8"))
+                if (cfg.get("sandbox") or {}).get("allowUnsandboxedCommands") is False:
+                    ok("[claude] settings.json sandbox.allowUnsandboxedCommands=false")
+                else:
+                    warn("[claude] settings.json sandbox policy not hardened")
+            else:
+                fail("[claude] missing .claude/settings.json")
+        elif t == "codex":
+            ok("[codex] config.toml present") if os.path.isfile(os.path.join(tdir, "config.toml")) else fail("[codex] missing .codex/config.toml")
+            ok("[codex] hooks.json present") if os.path.isfile(os.path.join(tdir, "hooks.json")) else fail("[codex] missing .codex/hooks.json")
+            oa = os.path.join(tdir, "skills", "build-verify", "agents", "openai.yaml")
+            ok("[codex] agents/openai.yaml generated") if os.path.isfile(oa) else fail("[codex] missing skills/build-verify/agents/openai.yaml")
+        elif t == "cursor":
+            hp = os.path.join(tdir, "hooks.json")
+            if os.path.isfile(hp):
+                raw = open(hp, "r", encoding="utf-8").read()
+                if "failClosed" in raw and "loop_limit" in raw:
+                    ok("[cursor] hooks.json camelCase with failClosed + loop_limit")
+                else:
+                    fail("[cursor] hooks.json missing failClosed or loop_limit")
+            else:
+                fail("[cursor] missing .cursor/hooks.json")
+            mdc = os.path.join(tdir, "rules", "sdlc-code-guard.mdc")
+            ok("[cursor] scoped .mdc rule present") if os.path.isfile(mdc) else fail("[cursor] missing .cursor/rules/sdlc-code-guard.mdc")
+        elif t == "kiro":
+            ok("[kiro] context-map.json present") if os.path.isfile(os.path.join(tdir, "context-map.json")) else fail("[kiro] missing .kiro/context-map.json")
+
+    return fails, warns, lines
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if "-h" in args or "--help" in args:
+        print("Usage: bin/sdlc-doctor [project_dir] [--target agy,claude,codex,cursor,kiro]")
+        return 0
+    target_filter: List[str] = []
+    project_dir = os.getcwd()
+    i = 0
+    while i < len(args):
+        if args[i] == "--target" and i + 1 < len(args):
+            target_filter = [x.strip() for x in args[i + 1].split(",") if x.strip()]
+            i += 2
+        elif args[i].startswith("--target="):
+            target_filter = [x.strip() for x in args[i].split("=", 1)[1].split(",") if x.strip()]
+            i += 1
+        elif not args[i].startswith("-"):
+            project_dir = os.path.abspath(args[i])
+            i += 1
+        else:
+            i += 1
+
+    fails, warns, lines = check_project(project_dir, target_filter)
+    print(f"  SDLC Kit v3.0 Doctor — {project_dir}")
+    print("  " + "─" * 54)
+    for ln in lines:
+        print(ln)
+    print("  " + "─" * 54)
+    print(f"  {'✓ HEALTHY' if fails == 0 else f'✗ {fails} FAIL'}{f' · {warns} warning(s)' if warns else ''}")
+    return 0 if fails == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

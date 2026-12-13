@@ -1,27 +1,15 @@
 #!/usr/bin/env python3
 """
-Version-drift detector (MIGRATION.md §7 Q4). Fail-silent, read-only, cheap.
-
-Compares the kitVersion recorded in the installed manifest (.claude/.kit-manifest.json or
-.kiro/.kit-manifest.json) against the kit version that is "available", and prints ONE warning
-line if they differ — catching the "forgot to re-run init / reload after updating the kit"
-trap. If the available version cannot be resolved, it prints nothing (never noisy).
-
-Wiring:
-  • Claude Code — a SessionStart hook in .claude/settings.json:
-      python3 .claude/agents/scripts/check-kit-version.py
-  • Kiro — an agentSpawn line (optional).
-
-Resolving the AVAILABLE version (best-effort, in order; first hit wins):
-  1. $KIRO_SDLC_KIT_VERSION             — explicit override (CI / wrapper sets it)
-  2. $KIRO_SDLC_KIT_HOME/package.json   — a local checkout/global install of the kit
-  3. (otherwise) give up silently — we will not guess or hit the network in a session hook.
-
-Always exits 0 (advisory only; never blocks a session).
+Multi-target version-drift & 90-day Unhobbling audit detector (`check-kit-version.py`).
+Supports all 5 targets: Antigravity (.agents), Claude (.claude), Codex (.codex), Cursor (.cursor), Kiro (.kiro).
+Fail-silent, read-only, always exits 0.
 """
+
 import json
 import os
+import re
 import sys
+from datetime import date
 
 
 def read_json(path):
@@ -33,16 +21,13 @@ def read_json(path):
 
 
 def installed_version():
-    """kitVersion from whichever platform manifest exists (prefer the one passed as argv[1])."""
     hint = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else None
     candidates = []
-    if hint in (".claude", ".kiro", "claude", "kiro"):
+    if hint:
         d = hint if hint.startswith(".") else "." + hint
         candidates.append(os.path.join(d, ".kit-manifest.json"))
-    candidates += [
-        os.path.join(".claude", ".kit-manifest.json"),
-        os.path.join(".kiro", ".kit-manifest.json"),
-    ]
+    for d in (".agents", ".claude", ".codex", ".cursor", ".kiro"):
+        candidates.append(os.path.join(d, ".kit-manifest.json"))
     for c in candidates:
         m = read_json(c)
         if isinstance(m, dict) and m.get("kitVersion"):
@@ -51,10 +36,10 @@ def installed_version():
 
 
 def available_version():
-    env_v = (os.environ.get("KIRO_SDLC_KIT_VERSION") or "").strip()
+    env_v = (os.environ.get("KIRO_SDLC_KIT_VERSION") or os.environ.get("SDLC_KIT_VERSION") or "").strip()
     if env_v:
         return env_v
-    home = (os.environ.get("KIRO_SDLC_KIT_HOME") or "").strip()
+    home = (os.environ.get("KIRO_SDLC_KIT_HOME") or os.environ.get("SDLC_KIT_HOME") or "").strip()
     if home:
         pkg = read_json(os.path.join(home, "package.json"))
         if isinstance(pkg, dict) and pkg.get("version"):
@@ -62,17 +47,34 @@ def available_version():
     return None
 
 
+def check_unhobble_due():
+    manifest = os.path.join(".harness", "manifest.yaml")
+    if not os.path.isfile(manifest):
+        return
+    try:
+        with open(manifest, "r", encoding="utf-8") as fh:
+            txt = fh.read()
+        m = re.search(r"^next_scheduled_audit:\s*[\"']?(\d{4}-\d{2}-\d{2})[\"']?", txt, flags=re.MULTILINE)
+        if m and date.today().isoformat() > m.group(1):
+            sys.stderr.write(
+                f"⚠ SDLC Unhobbling audit due ({m.group(1)}): run `bin/sdlc-unhobble --check` to prune obsolete scaffolding.\n"
+            )
+    except OSError:
+        pass
+
+
 def main():
+    check_unhobble_due()
     installed, src = installed_version()
     if not installed:
-        return 0  # kit not installed here (or unversioned legacy manifest) — nothing to compare
+        return 0
     avail = available_version()
     if not avail:
-        return 0  # cannot resolve the available version → stay silent (the §Q4 "when reachable" clause)
+        return 0
     if avail != installed:
         sys.stderr.write(
             f"⚠ SDLC kit drift: installed {installed} ({src}) but {avail} is available — "
-            f"re-run `npx kiro-sdlc-init . --force` and reload the session.\n"
+            f"re-run `npx sdlc-init . --force` and reload the session.\n"
         )
     return 0
 

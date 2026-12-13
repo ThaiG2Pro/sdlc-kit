@@ -1,0 +1,9 @@
+# OpenAI Codex CLI configuration emitted by SDLC Kit v3.0
+sandbox_mode = "workspace-write"
+approval_policy = "on-request"
+
+[features]
+codex_hooks = true
+
+[sandbox_workspace_write]
+network_access = false

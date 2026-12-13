@@ -2,8 +2,8 @@
   "stack": "fastapi",
   "contextFiles": ["stack.md", "conventions.md"],
   "skills": {
-    "architect": ["fastapi-api-design"],
-    "developer": ["fastapi-backend-patterns", "fastapi-database-migrations", "fastapi-tdd-workflow", "fastapi-test-generator"],
-    "qa": ["fastapi-test-generator"]
+    "architect": ["fastapi-api-architecture"],
+    "developer": ["fastapi-backend-data", "fastapi-testing"],
+    "qa": ["fastapi-testing"]
   }
 }

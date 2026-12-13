@@ -1,30 +1,36 @@
 ---
 name: qa-verify
-description: High-signal S5 QA Verification — Triangulation Audit (Spec vs Design vs Diff), independent test execution, destructive beyond-spec checks, bug RCA, and GO/NO-GO sign-off.
+description: >-
+  Guides S5 independent Quality Assurance via Triangulation Audit (Spec vs Design vs Diff),
+  deterministic hollow-test scanning (`scripts/check_test_legality.py`), beyond-spec
+  destructive testing, RCA bug filing, and GO/NO-GO sign-off against the frozen Sprint
+  Contract. Use during S5 QA verification. Do NOT trigger for S1-S3 planning or S4 product
+  code edits.
+license: Apache-2.0
+metadata:
+  schema_version: "3.0"
+  phase: "S5"
+  target_runtimes: "agy,claude,codex,cursor,kiro"
 ---
 
-# QA Verify (S5 Quality Assurance)
+# QA Verify (S5 Independent Evaluator)
 
-## 1. Triangulation Audit (Do Not Rubber-Stamp)
-Fetch context in 1 call: `sdlc_audit_and_verify(action="inspect_audit_context", change_id="<id>")`.
-Cross-check **Spec (S2) ↔ Design (S3) ↔ Code Diff (S4)**:
-- If code faithfully implements a flawed/insecure spec, file a `SPEC_DEFECT` bug back to S2/S3.
-- Check for hollow tests (tests that pass without asserting real behavior).
+## 1. Triangulation Audit & Hollow-Test Scan
+1. Fetch consolidated context + frozen Sprint Contract in 1 call: `sdlc_audit_and_verify(action="inspect_audit_context", change_id="<id>")`.
+2. Cross-check **Spec (S2) <-> Design/Sprint Contract (S3) <-> Code Diff (S4)**. If code implements a flawed spec, log a bug with `rca_phase="S2"`.
+3. Run the deterministic legality verifier on all modified test files before trusting green builds:
+   `python3 {{PLATFORM_DIR}}/skills/qa-verify/scripts/check_test_legality.py --paths <test_files>`
+   Log any flagged violations via `sdlc_audit_and_verify(action="record_hollow_test", ...)`.
 
 ## 2. Independent & Destructive Verification
-1. Re-run tests independently at `test_scope` (`module` by default, `full` if `rigor=full`) using commands from `context/stack.md`.
-2. Design and execute **beyond-spec destructive tests** for touched surfaces:
-   - Invalid/malformed inputs, boundary values, null/empty payloads.
-   - Unauthorized/cross-tenant access, state tampering, duplicate/concurrent requests.
-3. Record scenarios & results in batch via `sdlc_audit_and_verify` (`create_scenarios_batch`, `record_tests_batch`).
+1. Re-run the test suite independently via `bin/sdlc-test-run --change "<id>" -- <test_cmd>` at `test_scope` (`module` default, `full` if `rigor=full`).
+2. Execute beyond-spec destructive checks on touched surfaces: malformed/boundary inputs, unauthorized/IDOR access, state tampering, duplicate/concurrent requests.
+3. Record scenarios & test runs in batch via `sdlc_audit_and_verify`.
 
-## 3. Bug Reporting & RCA
-For every real defect, log via `sdlc_audit_and_verify(action="report_bug", ...)`:
-- Severity (`CRITICAL` | `HIGH` | `MEDIUM` | `LOW`), concrete repro steps, expected vs actual, mapped `AC-*`, and root-cause phase (`S2` | `S3` | `S4`).
-- Never edit product code to fix bugs; route fixes to `developer` (`S4-FIX`).
+## 3. Bug Reporting & GO / NO-GO Gate
+- File real defects with severity, repro steps, and `rca_phase` (`S2 | S3 | S4`). Never edit product source code directly.
+- Run `sdlc_manage_lifecycle(action="gate_inspect", gate_name="QA")`: **GO** requires 0 open `CRITICAL`/`HIGH` bugs, 0 unresolved hollow tests, and all `CONFIRMED` ACs verified.
 
-## 4. GO / NO-GO Gate
-- Run `sdlc_manage_lifecycle(action="gate_inspect", gate_name="QA")`.
-- **GO**: 0 open `CRITICAL`/`HIGH` bugs and all `CONFIRMED` ACs verified.
-- **NO-GO**: list exact blocking bugs + routing (`S4-FIX` / `S3` / `S2`).
-- In interactive mode, present verdict & evidence in chat and wait for human sign-off.
+## Gotchas
+- `gate_inspect("QA")` fails automatically if any `qa_hollow_tests` row remains unresolved.
+- Always verify Forward/Reverse (`REGRESSION_RED` + `REGRESSION_GREEN`) proof IDs on bugfix changes.

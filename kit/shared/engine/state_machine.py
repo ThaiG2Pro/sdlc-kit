@@ -4,9 +4,26 @@ Enforces business rules, valid lifecycle transitions, and audit logging
 for Change, Gate, Task, and Bug entities. Zero external dependencies.
 """
 
+import hashlib
 import json
 import sqlite3
+import uuid
 from typing import Optional, Dict, Any, List, Tuple
+
+try:
+    from .telemetry import (
+        compute_proof_hmac,
+        emit_otel_span,
+        redact_secrets_and_pii,
+        verify_proof_hmac,
+    )
+except ImportError:
+    from telemetry import (
+        compute_proof_hmac,
+        emit_otel_span,
+        redact_secrets_and_pii,
+        verify_proof_hmac,
+    )
 
 
 class StateMachineException(Exception):
@@ -46,7 +63,9 @@ class SDLCStateMachine:
         ticket_id: Optional[str] = None,
         rigor: str = "full",
         change_id: Optional[str] = None,
-        actor: str = "orchestrator"
+        actor: str = "orchestrator",
+        model_tier: str = "frontier-lean",
+        initial_phase: str = "S1"
     ) -> Dict[str, Any]:
         """Initialize a new change."""
         if change_id is None:
@@ -59,16 +78,20 @@ class SDLCStateMachine:
         if rigor not in ('full', 'lite'):
             raise StateMachineException(f"Invalid rigor: {rigor}. Must be 'full' or 'lite'")
 
-        self.conn.execute("""
-            INSERT INTO change_state (change_id, ticket_id, slug, work_type, rigor, scope, test_scope, current_phase, overall_status)
-            VALUES (?, ?, ?, ?, ?, 'standard', 'module', 'S1', 'IN_PROGRESS');
-        """, (change_id, ticket_id, slug, work_type, rigor))
+        valid_tiers = ('frontier-lean', 'mid-tier-structured')
+        if model_tier not in valid_tiers:
+            raise StateMachineException(f"Invalid model_tier: {model_tier}. Must be one of {valid_tiers}")
 
-        self._log_audit(change_id, "change", change_id, None, "S1", actor, "Initialized change")
+        self.conn.execute("""
+            INSERT INTO change_state (change_id, ticket_id, slug, work_type, rigor, scope, test_scope, model_tier, current_phase, overall_status)
+            VALUES (?, ?, ?, ?, ?, 'standard', 'module', ?, ?, 'IN_PROGRESS');
+        """, (change_id, ticket_id, slug, work_type, rigor, model_tier, initial_phase))
+
+        self._log_audit(change_id, "change", change_id, None, initial_phase, actor, f"Initialized change ({model_tier})")
         self.conn.commit()
         return self.change_get_state(change_id)
 
-    def change_get_state(self, change_id: str) -> Dict[str, Any]:
+    def change_get_state(self, change_id: str, include_timestamps: bool = True) -> Dict[str, Any]:
         """Fetch current state of a change."""
         cursor = self.conn.cursor()
         cursor.execute("SELECT * FROM change_state WHERE change_id = ?;", (change_id,))
@@ -79,8 +102,9 @@ class SDLCStateMachine:
         # Check for any active blockers
         cursor.execute("SELECT COUNT(*) as count FROM blockers WHERE change_id = ? AND status = 'OPEN';", (change_id,))
         blocker_count = cursor.fetchone()["count"]
+        keys = row.keys()
 
-        return {
+        res: Dict[str, Any] = {
             "change_id": row["change_id"],
             "ticket_id": row["ticket_id"],
             "slug": row["slug"],
@@ -88,12 +112,15 @@ class SDLCStateMachine:
             "rigor": row["rigor"],
             "scope": row["scope"],
             "test_scope": row["test_scope"],
+            "model_tier": row["model_tier"] if "model_tier" in keys else "frontier-lean",
             "current_phase": row["current_phase"],
             "overall_status": row["overall_status"],
             "active_blockers": blocker_count,
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"]
         }
+        if include_timestamps:
+            res["created_at"] = row["created_at"]
+            res["updated_at"] = row["updated_at"]
+        return res
 
     def change_list(self, limit: int = 20) -> List[Dict[str, Any]]:
         """List all changes with their active status and current phase."""
@@ -253,9 +280,9 @@ class SDLCStateMachine:
             if unclear:
                 issues.append(f"Found {len(unclear)} requirements with [UNCLEAR] or [MISSING] tags: {[r['req_id'] for r in unclear]}")
 
-            # Rule 2: Minimum edge cases
+            # Rule 2: Minimum edge cases (3 for tiny, 6 for standard per spec-craft)
             state = self.change_get_state(change_id)
-            min_edge = 3 if state["scope"] == "tiny" else 10
+            min_edge = 3 if state["scope"] == "tiny" else 6
             cursor.execute("SELECT COUNT(*) as count FROM spec_edge_cases WHERE change_id = ?;", (change_id,))
             edge_count = cursor.fetchone()["count"]
             if edge_count < min_edge:
@@ -282,7 +309,7 @@ class SDLCStateMachine:
                 issues.append(f"Design gap: {len(unmapped)} ACs not mapped to any task in task_graph: {unmapped}")
 
         elif gate_name == "BUILD":
-            # Rule: 100% of tasks must be COMPLETED
+            # Rule 1: 100% of tasks must be COMPLETED
             cursor.execute("""
                 SELECT task_id, status FROM task_graph
                 WHERE change_id = ? AND status != 'COMPLETED';
@@ -291,8 +318,14 @@ class SDLCStateMachine:
             if incomplete:
                 issues.append(f"Build incomplete: {len(incomplete)} tasks not COMPLETED: {[t['task_id'] for t in incomplete]}")
 
+            # Rule 2: Zero hollow tests detected
+            cursor.execute("SELECT test_file, hollow_type FROM qa_hollow_tests WHERE change_id = ?;", (change_id,))
+            hollow = cursor.fetchall()
+            if hollow:
+                issues.append(f"Hollow tests detected ({len(hollow)}): {[(h['test_file'], h['hollow_type']) for h in hollow]}")
+
         elif gate_name == "QA":
-            # Rule: 0 OPEN or IN_FIX bugs with CRITICAL or HIGH severity
+            # Rule 1: 0 OPEN or IN_FIX bugs with CRITICAL or HIGH severity
             cursor.execute("""
                 SELECT bug_id, severity, title FROM qa_bugs
                 WHERE change_id = ? AND status IN ('OPEN', 'IN_FIX') AND severity IN ('CRITICAL', 'HIGH');
@@ -300,6 +333,12 @@ class SDLCStateMachine:
             blocking_bugs = cursor.fetchall()
             if blocking_bugs:
                 issues.append(f"QA blocker: {len(blocking_bugs)} Critical/High bugs open: {[b['bug_id'] for b in blocking_bugs]}")
+
+            # Rule 2: Zero hollow tests detected
+            cursor.execute("SELECT test_file, hollow_type FROM qa_hollow_tests WHERE change_id = ?;", (change_id,))
+            hollow = cursor.fetchall()
+            if hollow:
+                issues.append(f"QA blocker: {len(hollow)} hollow tests unresolved: {[h['test_file'] for h in hollow]}")
 
         return {
             "change_id": change_id,
@@ -378,6 +417,93 @@ class SDLCStateMachine:
 
         return {"task_id": task_id, "status": "IN_PROGRESS"}
 
+    def record_test_proof(
+        self,
+        change_id: str,
+        command: str,
+        exit_code: int,
+        tests_passed: int = 0,
+        tests_failed: int = 0,
+        duration_ms: int = 0,
+        log_path: Optional[str] = None,
+        diff_hash: Optional[str] = None,
+        proof_kind: str = "STANDARD",
+        task_id: Optional[str] = None,
+        bug_id: Optional[str] = None,
+        proof_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Record a cryptographically signed deterministic test execution proof."""
+        valid_kinds = ("STANDARD", "REGRESSION_RED", "REGRESSION_GREEN")
+        if proof_kind not in valid_kinds:
+            raise StateMachineException(f"Invalid proof_kind: {proof_kind}. Expected one of {valid_kinds}")
+
+        pid = proof_id or f"PRF-{uuid.uuid4().hex[:10]}"
+        token = compute_proof_hmac(pid, change_id, command, exit_code, proof_kind=proof_kind)
+        self.conn.execute("""
+            INSERT INTO test_execution_proofs (
+                proof_id, change_id, task_id, bug_id, command, exit_code,
+                tests_passed, tests_failed, duration_ms, log_path, diff_hash, proof_kind, hmac_token
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """, (
+            pid, change_id, task_id, bug_id, command.strip(), int(exit_code),
+            int(tests_passed), int(tests_failed), int(duration_ms), log_path, diff_hash, proof_kind, token
+        ))
+        self.conn.commit()
+        return {
+            "proof_id": pid,
+            "change_id": change_id,
+            "proof_kind": proof_kind,
+            "exit_code": int(exit_code),
+            "hmac_token": token,
+            "log_path": log_path,
+        }
+
+    def verify_test_proof(
+        self,
+        change_id: str,
+        proof_id: str,
+        expected_kind: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Verify that `proof_id` exists in SQLite, has a valid HMAC signature, and matches outcome rules."""
+        if not proof_id:
+            raise StateMachineException(
+                "Missing deterministic test proof_id. Run `bin/sdlc-test-run --change <id> -- <test_cmd>` first."
+            )
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT * FROM test_execution_proofs WHERE proof_id = ?;", (proof_id,))
+        row = cursor.fetchone()
+        if not row:
+            raise StateMachineException(
+                f"Test proof '{proof_id}' not found in test_execution_proofs. Self-declared results are rejected; run `bin/sdlc-test-run`."
+            )
+        if row["change_id"] != change_id:
+            raise StateMachineException(
+                f"Test proof '{proof_id}' belongs to change '{row['change_id']}', not '{change_id}'."
+            )
+        if expected_kind and row["proof_kind"] != expected_kind:
+            raise StateMachineException(
+                f"Test proof '{proof_id}' has kind '{row['proof_kind']}', expected '{expected_kind}'."
+            )
+        if not verify_proof_hmac(
+            row["hmac_token"],
+            row["proof_id"],
+            row["change_id"],
+            row["command"],
+            row["exit_code"],
+            proof_kind=row["proof_kind"],
+        ):
+            raise StateMachineException(f"Test proof '{proof_id}' failed cryptographic HMAC verification (forged token).")
+
+        if row["proof_kind"] == "REGRESSION_RED" and row["exit_code"] == 0:
+            raise StateMachineException(
+                f"Forward/Reverse proof invalid: REGRESSION_RED proof '{proof_id}' exited 0 (test did NOT fail before the fix)."
+            )
+        if row["proof_kind"] in ("STANDARD", "REGRESSION_GREEN") and row["exit_code"] != 0:
+            raise StateMachineException(
+                f"Test proof '{proof_id}' exited with non-zero code {row['exit_code']}."
+            )
+        return dict(row)
+
     def task_complete(
         self,
         change_id: str,
@@ -385,19 +511,30 @@ class SDLCStateMachine:
         test_command_run: str,
         test_output: str,
         exit_code: int,
-        actor: str = "developer"
+        actor: str = "developer",
+        proof_id: Optional[str] = None,
+        require_proof: bool = False
     ) -> Dict[str, Any]:
-        """Complete a task with mandatory test proof (exit_code == 0)."""
+        """Complete a task with mandatory test proof (exit_code == 0, optional cryptographic proof_id)."""
         cursor = self.conn.cursor()
         cursor.execute("SELECT * FROM task_graph WHERE change_id = ? AND task_id = ?;", (change_id, task_id))
         task = cursor.fetchone()
         if not task:
             raise StateMachineException(f"Task not found: {task_id}")
 
+        if not test_command_run or str(test_command_run).strip().lower() in ("", "manual", "none", "skip"):
+            raise StateMachineException(
+                f"Cannot complete Task {task_id}: test_cmd='{test_command_run}' is prohibited (Self-Evaluation Bias guard). Execute real tests via `bin/sdlc-test-run`."
+            )
+
         if exit_code != 0:
             raise StateMachineException(
                 f"Cannot complete Task {task_id}: Verification failed with exit code {exit_code}. Output: {test_output[:200]}"
             )
+
+        if require_proof or proof_id:
+            proof_row = self.verify_test_proof(change_id, proof_id or "")
+            test_command_run = proof_row["command"]
 
         self.conn.execute("""
             UPDATE task_graph
@@ -405,9 +542,10 @@ class SDLCStateMachine:
                 test_command_run = ?,
                 test_output = ?,
                 exit_code = ?,
+                proof_id = ?,
                 completed_at = CURRENT_TIMESTAMP
             WHERE change_id = ? AND task_id = ?;
-        """, (test_command_run, test_output, exit_code, change_id, task_id))
+        """, (test_command_run, test_output, exit_code, proof_id, change_id, task_id))
 
         # Also update mapped ACs to IMPLEMENTED if all tasks referencing them are done
         if task["mapped_acs_json"]:
@@ -425,7 +563,7 @@ class SDLCStateMachine:
         self._log_audit(change_id, "task", task_id, task["status"], "COMPLETED", actor, f"Test passed: {test_command_run}")
         self.conn.commit()
 
-        return {"task_id": task_id, "status": "COMPLETED", "exit_code": exit_code}
+        return {"task_id": task_id, "status": "COMPLETED", "exit_code": exit_code, "proof_id": proof_id}
 
     # =========================================================================
     # 4. BUG LIFECYCLE
@@ -462,9 +600,12 @@ class SDLCStateMachine:
         bug_id: str,
         fix_commit_or_diff: str,
         regression_test_name: str,
-        actor: str = "developer"
+        actor: str = "developer",
+        red_proof_id: Optional[str] = None,
+        green_proof_id: Optional[str] = None,
+        require_forward_reverse: bool = False
     ) -> Dict[str, Any]:
-        """Submit a bug fix with mandatory regression test reference."""
+        """Submit a bug fix with mandatory regression test reference and optional Forward/Reverse proof."""
         if not regression_test_name or not regression_test_name.strip():
             raise StateMachineException("Cannot resolve bug: A valid regression_test_name is required to prevent regressions.")
 
@@ -474,19 +615,33 @@ class SDLCStateMachine:
         if not bug:
             raise StateMachineException(f"Bug not found: {bug_id}")
 
+        if require_forward_reverse or red_proof_id or green_proof_id:
+            if not (red_proof_id and green_proof_id):
+                raise StateMachineException(
+                    "Forward/Reverse proof requires BOTH red_proof_id (test failed pre-fix) and green_proof_id (test passed post-fix)."
+                )
+            self.verify_test_proof(change_id, red_proof_id, expected_kind="REGRESSION_RED")
+            self.verify_test_proof(change_id, green_proof_id, expected_kind="REGRESSION_GREEN")
+
         self.conn.execute("""
             UPDATE qa_bugs
             SET status = 'RESOLVED',
                 fix_commit_or_diff = ?,
                 regression_test_name = ?,
+                red_proof_id = ?,
+                green_proof_id = ?,
                 resolved_at = CURRENT_TIMESTAMP
             WHERE change_id = ? AND bug_id = ?;
-        """, (fix_commit_or_diff, regression_test_name, change_id, bug_id))
+        """, (fix_commit_or_diff, regression_test_name, red_proof_id, green_proof_id, change_id, bug_id))
 
         self._log_audit(change_id, "bug", bug_id, bug["status"], "RESOLVED", actor, f"Fixed with regression test: {regression_test_name}")
         self.conn.commit()
 
-        return {"bug_id": bug_id, "status": "RESOLVED"}
+        return {
+            "bug_id": bug_id,
+            "status": "RESOLVED",
+            "forward_reverse_verified": bool(red_proof_id and green_proof_id),
+        }
 
     def bug_retest(
         self,
@@ -545,6 +700,96 @@ class SDLCStateMachine:
         self._log_audit(change_id, "change", change_id, None, test_scope, actor, f"Test scope set to {test_scope}")
         self.conn.commit()
         return {"change_id": change_id, "test_scope": test_scope}
+
+    def change_set_model_tier(self, change_id: str, model_tier: str, actor: str = "orchestrator") -> Dict[str, Any]:
+        valid_tiers = ("frontier-lean", "mid-tier-structured")
+        if model_tier not in valid_tiers:
+            raise StateMachineException(f"Invalid model_tier: {model_tier}. Expected one of {valid_tiers}")
+        self.conn.execute("UPDATE change_state SET model_tier = ? WHERE change_id = ?;", (model_tier, change_id))
+        self._log_audit(change_id, "change", change_id, None, model_tier, actor, f"Model tier set to {model_tier}")
+        self.conn.commit()
+        return {"change_id": change_id, "model_tier": model_tier}
+
+    def report_harness_problem(
+        self,
+        actor_role: str,
+        category: str,
+        detail: str,
+        change_id: Optional[str] = None,
+        phase: Optional[str] = None,
+        max_fix_loops: int = 3
+    ) -> Dict[str, Any]:
+        """
+        Harness Problem Report Tool for unattended / autonomous runs.
+        Scrubs secrets/PII, deduplicates repeated environment/tool errors by fingerprint,
+        and triggers a deterministic circuit-breaker when occurrences >= max_fix_loops.
+        """
+        valid_cats = ("ENV_BROKEN", "TOOL_HANG", "MISSING_CREDENTIAL", "HOOK_FALSE_POSITIVE", "LOOP_LIMIT_REACHED")
+        norm_cat = str(category or "ENV_BROKEN").upper().strip()
+        if norm_cat not in valid_cats:
+            norm_cat = "ENV_BROKEN"
+
+        clean_detail = str(redact_secrets_and_pii(detail or ""))[:1000]
+        fp_src = f"{change_id or 'GLOBAL'}|{norm_cat}|{clean_detail[:120]}"
+        fingerprint = hashlib.sha256(fp_src.encode("utf-8")).hexdigest()[:16]
+
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT incident_id, occurrences FROM harness_incidents WHERE fingerprint = ?;", (fingerprint,))
+        existing = cursor.fetchone()
+        if existing:
+            inc_id = existing["incident_id"]
+            occ = int(existing["occurrences"]) + 1
+            self.conn.execute("""
+                UPDATE harness_incidents
+                SET occurrences = ?, detail_redacted = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE incident_id = ?;
+            """, (occ, clean_detail, inc_id))
+        else:
+            inc_id = f"INC-{fingerprint[:8].upper()}"
+            occ = 1
+            self.conn.execute("""
+                INSERT INTO harness_incidents (
+                    incident_id, change_id, phase, actor_role, category, fingerprint, detail_redacted, occurrences
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1);
+            """, (inc_id, change_id, phase, actor_role or "unknown", norm_cat, fingerprint, clean_detail))
+
+        if change_id:
+            self._log_audit(change_id, "harness_incident", inc_id, None, norm_cat, actor_role or "unknown", clean_detail[:160])
+        self.conn.commit()
+
+        emit_otel_span(
+            span_kind="harness_incident",
+            name="report_harness_problem",
+            actor_role=actor_role or "unknown",
+            change_id=change_id,
+            phase=phase,
+            attrs={"incident_id": inc_id, "category": norm_cat, "occurrences": occ},
+            status="ERROR",
+            error_type=norm_cat,
+        )
+
+        breaker = "HALT_AND_ESCALATE" if occ >= max_fix_loops else "RECORDED"
+        return {
+            "acknowledgment": "Incident recorded and secrets scrubbed at harness boundary. Do NOT bypass guards.",
+            "category": norm_cat,
+            "circuit_breaker": breaker,
+            "incident_id": inc_id,
+            "occurrences": occ,
+        }
+
+    def list_harness_incidents(self, change_id: Optional[str] = None, status: Optional[str] = None) -> List[Dict[str, Any]]:
+        cursor = self.conn.cursor()
+        q = "SELECT * FROM harness_incidents WHERE 1=1"
+        p: List[Any] = []
+        if change_id:
+            q += " AND change_id = ?"
+            p.append(change_id)
+        if status:
+            q += " AND status = ?"
+            p.append(status)
+        q += " ORDER BY updated_at DESC;"
+        cursor.execute(q, p)
+        return [dict(r) for r in cursor.fetchall()]
 
     def change_archive(self, change_id: str, actor: str = "orchestrator") -> Dict[str, Any]:
         self.conn.execute("UPDATE change_state SET overall_status = 'ARCHIVED' WHERE change_id = ?;", (change_id,))

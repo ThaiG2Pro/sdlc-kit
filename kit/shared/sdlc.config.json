@@ -1,27 +1,35 @@
 {
-  "$note": "Per-project pipeline config (optimized for fast feature delivery). Edit per project without touching prompts.",
+  "$note": "SDLC Kit v3.0 per-project config (Scientific Multi-Target Harness). Edit without touching prompts.",
+  "model_tier": "frontier-lean",
+  "target_model_baseline": "gemini-4-carbon | claude-opus-5.5 | gpt-6-astra",
   "gates": {
     "auto_pass": false,
     "convergence": "never",
     "stable_rounds": 1,
     "convergence_gates": []
   },
-  "qa": {
-    "testcase_export": "none"
+  "tests": {
+    "final_scope": "module",
+    "require_proof_token": true,
+    "failfast": true,
+    "require_forward_reverse_on_bugfix": true
   },
   "coverage": {
     "diff_threshold": 80,
     "lines_threshold": 80,
     "branches_threshold": 75
   },
-  "tests": {
-    "final_scope": "module"
-  },
   "security": {
-    "stride_analysis": "auto"
+    "stride_analysis": "auto",
+    "skillscan_on_intake": true,
+    "sandbox_enabled": true
+  },
+  "evolution": {
+    "otel_traces": true,
+    "max_fix_loops": 3,
+    "unhobble_cadence_days": 90
   },
   "test_framework": "auto",
-  "sonar_scan": false,
   "git": {
     "isolation": "branch",
     "default_method": "branch",

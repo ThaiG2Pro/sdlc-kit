@@ -1,0 +1,30 @@
+{
+  "$note": "Gate 2: 24-query bidirectional trigger evaluation dataset (12 positive + 12 near-miss negative, 60/40 train/holdout split).",
+  "queries": [
+    {"id": "Q01", "split": "train",   "query": "Kick off a new feature change for invoice refunds and check S1 gate", "expected_skill": "sdlc-orchestration-core"},
+    {"id": "Q02", "split": "train",   "query": "Write GIVEN WHEN THEN acceptance criteria, edge cases, and STRIDE threats before spec lock", "expected_skill": "spec-craft"},
+    {"id": "Q03", "split": "train",   "query": "Create ADRs, DB schemas, endpoints, and lock the Sprint Contract for S3 technical design", "expected_skill": "design-audit"},
+    {"id": "Q04", "split": "train",   "query": "Implement task T2, run sdlc-test-run for proof_id, and complete S4 build", "expected_skill": "build-verify"},
+    {"id": "Q05", "split": "train",   "query": "Run S5 triangulation audit, check_test_legality for hollow tests, and issue GO/NO-GO verdict", "expected_skill": "qa-verify"},
+    {"id": "Q06", "split": "train",   "query": "Analyze raw OTel traces after S6 release and run memory dream consolidation", "expected_skill": "sprint-retro"},
+    {"id": "Q07", "split": "holdout", "query": "Design a new Go microservice stack preset with SkillAlchemy admission gate and paired evals", "expected_skill": "sdlc-harness-forge"},
+    {"id": "Q08", "split": "holdout", "query": "Clarify high-risk billing scope assumptions with max 5 questions before locking specs", "expected_skill": "spec-craft"},
+    {"id": "Q09", "split": "holdout", "query": "Perform adversarial failure-mode sketch and map 100% of confirmed ACs to tasks in S3", "expected_skill": "design-audit"},
+    {"id": "Q10", "split": "holdout", "query": "Fix CRITICAL QA bug with Forward/Reverse regression verification in S4-FIX", "expected_skill": "build-verify"},
+    {"id": "Q11", "split": "holdout", "query": "Execute beyond-spec destructive IDOR and boundary checks for S5 sign-off", "expected_skill": "qa-verify"},
+    {"id": "Q12", "split": "holdout", "query": "Transition active change from S3 to S4 after passing DESIGN_REVIEW gate", "expected_skill": "sdlc-orchestration-core"},
+
+    {"id": "N01", "split": "train",   "query": "What is the time complexity of quicksort in Python?", "expected_skill": null},
+    {"id": "N02", "split": "train",   "query": "Fix this one typo in README.md", "expected_skill": null},
+    {"id": "N03", "split": "train",   "query": "Explain how SQLite WAL mode works conceptually", "expected_skill": null},
+    {"id": "N04", "split": "train",   "query": "Format this JSON snippet with 2 spaces", "expected_skill": null},
+    {"id": "N05", "split": "train",   "query": "Write a quick regex to validate an email address", "expected_skill": null},
+    {"id": "N06", "split": "train",   "query": "How do I rebase my local git branch onto main?", "expected_skill": null},
+    {"id": "N07", "split": "train",   "query": "Summarize what this single Python function does", "expected_skill": null},
+    {"id": "N08", "split": "holdout", "query": "Compare PostgreSQL vs MySQL indexing tradeoffs", "expected_skill": null},
+    {"id": "N09", "split": "holdout", "query": "Rename variable foo to bar in this snippet", "expected_skill": null},
+    {"id": "N10", "split": "holdout", "query": "What does HTTP 409 Conflict mean?", "expected_skill": null},
+    {"id": "N11", "split": "holdout", "query": "Convert this CSV text into a Markdown table", "expected_skill": null},
+    {"id": "N12", "split": "holdout", "query": "Why did my bash curl command return exit code 7?", "expected_skill": null}
+  ]
+}

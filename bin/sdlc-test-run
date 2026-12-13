@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""
+SDLC Context-Saving Test Wrapper & Deterministic Proof Generator (`bin/sdlc-test-run`).
+
+Scientific Harness Principles Implemented:
+1. Reversible Compaction (Manus §1.2): Saves full stdout/stderr to `.sdlc/logs/<change_id>/`,
+   printing only a 2-line `✓ PASS` receipt when green, while preserving the real stack trace
+   when red so the model updates its prediction distribution instead of repeating mistakes.
+2. Anti-Self-Evaluation Bias (Huang et al. §1.4): Records an HMAC-signed `proof_id` (`PRF-...`)
+   directly into SQLite `test_execution_proofs` so `sdlc_submit_task_result` verifies real runs.
+3. Forward/Reverse Regression Proof (Google BugFixAgent §3.3 & §5): `--verify-regression`
+   temporarily reverts `--code-paths` to HEAD (keeping new test files intact), proves the test
+   FAILS (`REGRESSION_RED`), restores code byte-for-byte, and proves it PASSES (`REGRESSION_GREEN`).
+"""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from typing import Dict, List, Optional, Tuple
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _find_engine_dir() -> str:
+    for cand in (
+        os.path.join(REPO_ROOT, ".agents", "engine"),
+        os.path.join(REPO_ROOT, ".claude", "engine"),
+        os.path.join(REPO_ROOT, ".kiro", "engine"),
+        os.path.join(REPO_ROOT, "kit", "shared", "engine"),
+    ):
+        if os.path.isfile(os.path.join(cand, "db.py")):
+            return cand
+    raise RuntimeError("Could not locate SDLC Context Engine directory.")
+
+
+ENGINE_DIR = _find_engine_dir()
+if ENGINE_DIR not in sys.path:
+    sys.path.insert(0, ENGINE_DIR)
+
+from db import get_connection, init_db, resolve_db_path
+from state_machine import SDLCStateMachine
+from telemetry import emit_otel_span, redact_secrets_and_pii, resolve_sdlc_dir
+
+
+def show_help() -> None:
+    print("""Usage:
+  bin/sdlc-test-run --change <change_id> [--task <task_id>] [--failfast] [--dry-run] -- <test_command...>
+  bin/sdlc-test-run --verify-regression --change <change_id> [--bug <bug_id>] --code-paths <f1,f2> -- <test_command...>
+
+Options:
+  --change <id>         Target Change ID in SQLite Context Engine (required unless --dry-run).
+  --task <id>           Optional Task ID to bind the execution proof to.
+  --bug <id>            Optional Bug ID for regression verification.
+  --kind <KIND>         Proof kind: STANDARD (default), REGRESSION_RED, REGRESSION_GREEN.
+  --code-paths <paths>  Comma-separated product source files modified by the fix (for --verify-regression).
+  --verify-regression   Run 2-phase Forward/Reverse proof (Red on HEAD code -> Green on fixed code).
+  --failfast            Auto-append fail-fast flags (--maxfail=3 for pytest, --bail for jest/vitest).
+  --dry-run             Print resolved command, log path, and DB target without executing.
+  -h, --help            Show this help message and exit.
+""")
+
+
+def parse_cli(argv: List[str]) -> Tuple[Dict[str, str], List[str]]:
+    opts: Dict[str, str] = {}
+    cmd_parts: List[str] = []
+    if "--" in argv:
+        sep = argv.index("--")
+        flag_args = argv[1:sep]
+        cmd_parts = argv[sep + 1:]
+    else:
+        flag_args = argv[1:]
+
+    i = 0
+    while i < len(flag_args):
+        a = flag_args[i]
+        if a in ("-h", "--help"):
+            opts["help"] = "1"
+            i += 1
+        elif a in ("--dry-run", "--failfast", "--verify-regression"):
+            opts[a[2:].replace("-", "_")] = "1"
+            i += 1
+        elif a.startswith("--") and "=" in a:
+            k, v = a[2:].split("=", 1)
+            opts[k.replace("-", "_")] = v
+            i += 1
+        elif a.startswith("--") and i + 1 < len(flag_args) and not flag_args[i + 1].startswith("-"):
+            opts[a[2:].replace("-", "_")] = flag_args[i + 1]
+            i += 2
+        else:
+            cmd_parts.append(a)
+            i += 1
+    return opts, cmd_parts
+
+
+def inject_failfast(cmd_str: str) -> str:
+    if re.search(r"\bpytest\b", cmd_str) and "--maxfail" not in cmd_str and "-x" not in cmd_str:
+        return f"{cmd_str} --maxfail=3 -q"
+    if re.search(r"\b(?:jest|vitest)\b", cmd_str) and "--bail" not in cmd_str:
+        return f"{cmd_str} --bail"
+    return cmd_str
+
+
+def compute_git_diff_hash() -> str:
+    try:
+        out = subprocess.check_output(["git", "diff", "HEAD"], stderr=subprocess.DEVNULL)
+        return hashlib.sha256(out).hexdigest()[:16]
+    except Exception:
+        return "no-git"
+
+
+def parse_test_counts(output_text: str) -> Tuple[int, int]:
+    passed, failed = 0, 0
+    m_py_p = re.search(r"(\d+)\s+passed", output_text)
+    m_py_f = re.search(r"(\d+)\s+(?:failed|error)", output_text)
+    if m_py_p:
+        passed = int(m_py_p.group(1))
+    if m_py_f:
+        failed = int(m_py_f.group(1))
+    if not (passed or failed):
+        m_ut = re.search(r"Ran\s+(\d+)\s+tests?", output_text)
+        if m_ut:
+            total = int(m_ut.group(1))
+            if "FAILED" in output_text:
+                failed = 1
+                passed = max(0, total - 1)
+            else:
+                passed = total
+    return passed, failed
+
+
+def run_once(
+    cmd_str: str,
+    change_id: str,
+    proof_kind: str = "STANDARD",
+    task_id: Optional[str] = None,
+    bug_id: Optional[str] = None,
+) -> Dict[str, object]:
+    sdlc_dir = resolve_sdlc_dir()
+    safe_cid = re.sub(r"[^A-Za-z0-9._-]+", "_", change_id or "adhoc")
+    log_dir = os.path.join(sdlc_dir, "logs", safe_cid)
+    os.makedirs(log_dir, exist_ok=True)
+    tag = task_id or bug_id or proof_kind.lower()
+    log_path = os.path.join(log_dir, f"{tag}-{int(time.time() * 1000)}.log")
+
+    t0 = time.perf_counter()
+    proc = subprocess.run(cmd_str, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    dur_ms = int((time.perf_counter() - t0) * 1000)
+    full_out = redact_secrets_and_pii(proc.stdout or "")
+
+    with open(log_path, "w", encoding="utf-8") as fh:
+        fh.write(f"# Command: {cmd_str}\n# Exit: {proc.returncode} | Duration: {dur_ms}ms\n\n{full_out}")
+
+    rel_log = os.path.relpath(log_path, os.getcwd())
+    passed, failed = parse_test_counts(full_out)
+    diff_hash = compute_git_diff_hash()
+
+    db_path = resolve_db_path()
+    conn = init_db(db_path) if not (os.path.exists(db_path) and os.path.getsize(db_path) > 0) else get_connection(db_path)
+    try:
+        sm = SDLCStateMachine(conn)
+        proof = sm.record_test_proof(
+            change_id=change_id,
+            command=cmd_str,
+            exit_code=proc.returncode,
+            tests_passed=passed,
+            tests_failed=failed,
+            duration_ms=dur_ms,
+            log_path=rel_log,
+            diff_hash=diff_hash,
+            proof_kind=proof_kind,
+            task_id=task_id,
+            bug_id=bug_id,
+        )
+    finally:
+        conn.close()
+
+    emit_otel_span(
+        span_kind="test_run",
+        name="sdlc-test-run",
+        actor_role=os.environ.get("SDLC_ACTIVE_ROLE", "developer"),
+        change_id=change_id,
+        attrs={
+            "command": cmd_str[:200],
+            "exit_code": proc.returncode,
+            "log_path": rel_log,
+            "proof_id": proof["proof_id"],
+            "proof_kind": proof_kind,
+        },
+        status="OK" if (proc.returncode == 0 or proof_kind == "REGRESSION_RED") else "ERROR",
+        error_type=None if proc.returncode == 0 else f"TEST_EXIT_{proc.returncode}",
+        duration_ms=dur_ms,
+    )
+
+    return {
+        "command": cmd_str,
+        "duration_ms": dur_ms,
+        "exit_code": proc.returncode,
+        "log_path": rel_log,
+        "output_tail": "\n".join(full_out.strip().splitlines()[-45:]),
+        "passed": passed,
+        "failed": failed,
+        "proof_id": proof["proof_id"],
+        "proof_kind": proof_kind,
+    }
+
+
+def verify_forward_reverse(opts: Dict[str, str], cmd_str: str) -> int:
+    change_id = opts.get("change") or opts.get("change_id", "")
+    bug_id = opts.get("bug") or opts.get("bug_id")
+    raw_paths = [p.strip() for p in (opts.get("code_paths") or "").split(",") if p.strip()]
+    if not change_id or not raw_paths:
+        sys.stderr.write(
+            "ERROR: --verify-regression requires --change <id> and --code-paths <comma-separated-prod-files>.\n"
+            "  Fix: Pass the modified production files in --code-paths (do NOT include the new test file).\n"
+        )
+        return 2
+
+    backups: Dict[str, Optional[bytes]] = {}
+    head_blobs: Dict[str, Optional[bytes]] = {}
+    for rel in raw_paths:
+        backups[rel] = open(rel, "rb").read() if os.path.isfile(rel) else None
+        try:
+            head_blobs[rel] = subprocess.check_output(["git", "show", f"HEAD:{rel}"], stderr=subprocess.DEVNULL)
+        except subprocess.CalledProcessError:
+            head_blobs[rel] = None
+
+    try:
+        # Phase 1 (Reverse / Pre-fix): revert only production code paths to HEAD
+        for rel, head_bytes in head_blobs.items():
+            if head_bytes is None:
+                if os.path.isfile(rel):
+                    os.remove(rel)
+            else:
+                os.makedirs(os.path.dirname(os.path.abspath(rel)), exist_ok=True)
+                with open(rel, "wb") as fh:
+                    fh.write(head_bytes)
+
+        red_res = run_once(cmd_str, change_id=change_id, proof_kind="REGRESSION_RED", bug_id=bug_id)
+    finally:
+        # Always restore exact fixed bytes before Phase 2 or on any exception
+        for rel, orig_bytes in backups.items():
+            if orig_bytes is None:
+                if os.path.isfile(rel):
+                    os.remove(rel)
+            else:
+                os.makedirs(os.path.dirname(os.path.abspath(rel)), exist_ok=True)
+                with open(rel, "wb") as fh:
+                    fh.write(orig_bytes)
+
+    if int(red_res["exit_code"]) == 0:
+        sys.stderr.write(
+            f"✗ FORWARD/REVERSE PROOF FAILED: Regression test PASSED even when {raw_paths} were reverted to HEAD!\n"
+            f"  Fix: Strengthen the test assertion so it genuinely reproduces the bug before the fix.\n"
+        )
+        return 1
+
+    # Phase 2 (Forward / Post-fix): run against restored fix
+    green_res = run_once(cmd_str, change_id=change_id, proof_kind="REGRESSION_GREEN", bug_id=bug_id)
+    if int(green_res["exit_code"]) != 0:
+        sys.stderr.write(
+            f"✗ FORWARD/REVERSE PROOF FAILED: Regression test FAILED after applying fix (exit {green_res['exit_code']}).\n"
+            f"{green_res['output_tail']}\n"
+        )
+        return int(green_res["exit_code"])
+
+    print(
+        f"✓ FORWARD/REVERSE REGRESSION VERIFIED [{red_res['duration_ms'] + green_res['duration_ms']}ms] | "
+        f"red_proof_id: {red_res['proof_id']} | green_proof_id: {green_res['proof_id']}"
+    )
+    print(json.dumps({
+        "green_log": green_res["log_path"],
+        "green_proof_id": green_res["proof_id"],
+        "red_log": red_res["log_path"],
+        "red_proof_id": red_res["proof_id"],
+        "status": "FORWARD_REVERSE_VERIFIED",
+    }, sort_keys=True))
+    return 0
+
+
+def main() -> int:
+    opts, cmd_parts = parse_cli(sys.argv)
+    if "help" in opts or not cmd_parts:
+        show_help()
+        return 0 if "help" in opts else 2
+
+    cmd_str = " ".join(cmd_parts).strip()
+    if "failfast" in opts:
+        cmd_str = inject_failfast(cmd_str)
+
+    change_id = opts.get("change") or opts.get("change_id", "adhoc")
+    if "dry_run" in opts:
+        print(json.dumps({
+            "change_id": change_id,
+            "command": cmd_str,
+            "db_path": resolve_db_path(),
+            "dry_run": True,
+            "mode": "verify-regression" if "verify_regression" in opts else opts.get("kind", "STANDARD"),
+        }, sort_keys=True))
+        return 0
+
+    if "verify_regression" in opts:
+        return verify_forward_reverse(opts, cmd_str)
+
+    kind = opts.get("kind", "STANDARD").upper()
+    res = run_once(
+        cmd_str=cmd_str,
+        change_id=change_id,
+        proof_kind=kind,
+        task_id=opts.get("task") or opts.get("task_id"),
+        bug_id=opts.get("bug") or opts.get("bug_id"),
+    )
+    rc = int(res["exit_code"])
+    expected_ok = (rc != 0) if kind == "REGRESSION_RED" else (rc == 0)
+
+    if expected_ok:
+        print(
+            f"✓ PASS ({kind}) [{res['passed']} passed, {res['duration_ms']}ms] | "
+            f"proof_id: {res['proof_id']} | log: {res['log_path']}"
+        )
+        print(json.dumps({
+            "exit_code": rc,
+            "log_path": res["log_path"],
+            "proof_id": res["proof_id"],
+            "proof_kind": kind,
+            "status": "VERIFIED",
+        }, sort_keys=True))
+        return 0
+
+    sys.stdout.write(
+        f"✗ FAIL (exit {rc}, {res['duration_ms']}ms) | full log: {res['log_path']}\n"
+        f"--- Failure Traceback (Reversible Compaction Tail) ---\n"
+        f"{res['output_tail']}\n"
+    )
+    return rc or 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

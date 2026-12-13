@@ -155,7 +155,41 @@ def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
         conn.execute("PRAGMA synchronous = NORMAL;")  # Optimal & safe with WAL
         conn.execute("PRAGMA mmap_size = 268435456;")  # 256MB memory-mapped I/O
         conn.execute("PRAGMA wal_autocheckpoint = 1000;")  # Checkpoint every 1000 pages (~4MB)
+        _ensure_v3_migrations(conn)
     return conn
+
+
+def _ensure_v3_migrations(conn: sqlite3.Connection) -> None:
+    """Idempotently upgrade an existing v2 SQLite DB to v3 schema in-place without data loss."""
+    try:
+        ver = conn.execute("PRAGMA user_version;").fetchone()[0]
+        if ver >= 3:
+            return
+        has_base = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='change_state';"
+        ).fetchone()
+        if not has_base:
+            return
+        alter_stmts = [
+            "ALTER TABLE change_state ADD COLUMN model_tier TEXT NOT NULL DEFAULT 'frontier-lean';",
+            "ALTER TABLE role_memory ADD COLUMN status TEXT NOT NULL DEFAULT 'ACTIVE';",
+            "ALTER TABLE role_memory ADD COLUMN evidence_trace_id TEXT;",
+            "ALTER TABLE task_graph ADD COLUMN proof_id TEXT;",
+            "ALTER TABLE qa_bugs ADD COLUMN red_proof_id TEXT;",
+            "ALTER TABLE qa_bugs ADD COLUMN green_proof_id TEXT;",
+        ]
+        for stmt in alter_stmts:
+            try:
+                conn.execute(stmt)
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+        if os.path.isfile(SCHEMA_SQL_PATH):
+            with open(SCHEMA_SQL_PATH, "r", encoding="utf-8") as fh:
+                conn.executescript(fh.read())
+        conn.execute("PRAGMA user_version = 3;")
+        conn.commit()
+    except Exception:
+        pass
 
 
 def init_db(db_path: Optional[str] = None, schema_path: Optional[str] = None) -> sqlite3.Connection:

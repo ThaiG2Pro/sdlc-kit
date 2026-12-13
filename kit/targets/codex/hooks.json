@@ -1,0 +1,47 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 .codex/agents/scripts/check-kit-version.py .codex", "timeout": 5 },
+          { "type": "command", "command": "python3 .codex/agents/scripts/agent-spawn-context.py", "timeout": 5 }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|shell",
+        "hooks": [
+          { "type": "command", "command": "python3 .codex/agents/scripts/check-shell-command.py", "timeout": 5 }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|apply_patch",
+        "hooks": [
+          { "type": "command", "command": "python3 .codex/agents/scripts/check-write-path.py", "timeout": 5 }
+        ]
+      },
+      {
+        "matcher": "Read|read_file",
+        "hooks": [
+          { "type": "command", "command": "python3 .codex/agents/scripts/check-read-and-secrets.py", "timeout": 5 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|apply_patch",
+        "hooks": [
+          { "type": "command", "command": "python3 .codex/agents/scripts/post-edit-fast-lint.py", "timeout": 5 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 .codex/agents/scripts/verify-stop-gate.py", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}

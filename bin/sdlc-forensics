@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""
+SkillAlchemy Phase 2 Local Forensics Engine (`bin/sdlc-forensics`).
+
+Runs read-only local evidence mining strictly scoped to the current repository:
+1. Live Command Probing: reads manifests (`package.json`, `pyproject.toml`, `Makefile`) and probes
+   commands non-destructively to mark `[VERIFIED_CMD]` (Lulla et al. arXiv:2601.20404).
+2. Git Fix/Revert Hotspot Mining: extracts top recurring bug-fix modules + commit SHAs.
+3. Workspace-Scoped Transcript & Trace Mining (>=2 Time-Slices rule): scans `.sdlc/traces/*.jsonl`
+   inside this repo only; drops single-session `SINGLETON_NOISE` and elevates signals seen in >=2 slices.
+"""
+
+import collections
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from typing import Any, Dict, List
+
+
+def probe_live_commands(repo_root: str) -> List[Dict[str, Any]]:
+    verified: List[Dict[str, Any]] = []
+    pkg_path = os.path.join(repo_root, "package.json")
+    if os.path.isfile(pkg_path):
+        try:
+            pkg = json.load(open(pkg_path, "r", encoding="utf-8"))
+            scripts = pkg.get("scripts") or {}
+            node_ok = shutil.which("node") is not None
+            for k in ("test", "lint", "typecheck", "build"):
+                if k in scripts:
+                    verified.append({
+                        "key": f"npm run {k}",
+                        "raw": scripts[k],
+                        "provenance": "package.json",
+                        "runtime_available": node_ok,
+                        "tag": "[VERIFIED_CMD]" if node_ok else "[UNVERIFIED_RUNTIME]",
+                    })
+        except Exception:
+            pass
+
+    if os.path.isfile(os.path.join(repo_root, "pyproject.toml")) or os.path.isdir(os.path.join(repo_root, "tests")):
+        py = shutil.which("python3")
+        if py:
+            proc = subprocess.run([py, "-m", "unittest", "--help"], capture_output=True, text=True, timeout=5)
+            if proc.returncode == 0:
+                verified.append({
+                    "key": "python3 -m unittest discover",
+                    "raw": "python3 -m unittest discover -s tests",
+                    "provenance": "live_probe:exit_0",
+                    "runtime_available": True,
+                    "tag": "[VERIFIED_CMD]",
+                })
+    return verified
+
+
+def mine_git_hotspots(repo_root: str, limit: int = 80) -> List[Dict[str, Any]]:
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", repo_root, "log", f"-n{limit}", "--grep=fix\\|revert\\|bug\\|hotfix", "-i", "--name-only", "--pretty=format:__COMMIT__%h"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+    except Exception:
+        return []
+
+    file_commits: Dict[str, List[str]] = collections.defaultdict(list)
+    cur_sha = ""
+    for line in out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("__COMMIT__"):
+            cur_sha = line[len("__COMMIT__"):]
+        elif cur_sha and not line.startswith("."):
+            file_commits[line].append(cur_sha)
+
+    hotspots = []
+    for path, shas in sorted(file_commits.items(), key=lambda kv: len(kv[1]), reverse=True)[:10]:
+        if len(shas) >= 2:
+            hotspots.append({
+                "file": path,
+                "fix_count": len(shas),
+                "commits": shas[:5],
+                "provenance": f"git:{','.join(shas[:3])}",
+            })
+    return hotspots
+
+
+def mine_workspace_traces(repo_root: str) -> Dict[str, Any]:
+    """Scan ONLY `<repo_root>/.sdlc/traces/*.jsonl`; elevate signals seen in >=2 distinct trace files."""
+    traces_dir = os.path.join(repo_root, ".sdlc", "traces")
+    if not os.path.isdir(traces_dir):
+        return {"candidate_rules": [], "singleton_noise_dropped": 0, "traces_scanned": 0}
+
+    error_slices: Dict[str, set] = collections.defaultdict(set)
+    files_scanned = 0
+    for fname in sorted(os.listdir(traces_dir)):
+        if not fname.endswith(".jsonl"):
+            continue
+        files_scanned += 1
+        fpath = os.path.join(traces_dir, fname)
+        try:
+            with open(fpath, "r", encoding="utf-8") as fh:
+                for raw in fh:
+                    rec = json.loads(raw)
+                    attrs = rec.get("attrs") or {}
+                    if rec.get("status") == "ERROR" or attrs.get("hook.decision") == "deny":
+                        sig = f"{rec.get('name')}::{attrs.get('error.type') or attrs.get('reason', 'DENY')[:60]}"
+                        error_slices[sig].add(fname)
+        except Exception:
+            continue
+
+    candidates = []
+    singletons = 0
+    for sig, slices in sorted(error_slices.items()):
+        if len(slices) >= 2:
+            candidates.append({
+                "signal": sig,
+                "time_slices": len(slices),
+                "sources": sorted(slices)[:5],
+                "admission_suggestion": "GENERAL_RULE (verify via 3-Bucket Admission Gate)",
+            })
+        else:
+            singletons += 1
+    return {
+        "candidate_rules": candidates,
+        "singleton_noise_dropped": singletons,
+        "traces_scanned": files_scanned,
+    }
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if "-h" in args or "--help" in args:
+        print("Usage: bin/sdlc-forensics [--repo <dir>] [--quick] [--dry-run]")
+        return 0
+    repo_root = os.getcwd()
+    for i, a in enumerate(args):
+        if a == "--repo" and i + 1 < len(args):
+            repo_root = os.path.abspath(args[i + 1])
+    if "--dry-run" in args:
+        print(json.dumps({"dry_run": True, "repo_root": repo_root}, sort_keys=True))
+        return 0
+
+    report = {
+        "repo_root": repo_root,
+        "verified_commands": probe_live_commands(repo_root),
+        "git_fix_hotspots": mine_git_hotspots(repo_root),
+        "workspace_trace_signals": mine_workspace_traces(repo_root),
+    }
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

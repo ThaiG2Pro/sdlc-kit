@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS change_state (
     rigor TEXT NOT NULL CHECK(rigor IN ('full', 'lite')),
     scope TEXT NOT NULL DEFAULT 'standard' CHECK(scope IN ('tiny', 'standard')),
     test_scope TEXT NOT NULL DEFAULT 'module' CHECK(test_scope IN ('module', 'full')),
+    model_tier TEXT NOT NULL DEFAULT 'frontier-lean' CHECK(model_tier IN ('frontier-lean', 'mid-tier-structured')),
     current_phase TEXT NOT NULL DEFAULT 'S1',
     overall_status TEXT NOT NULL DEFAULT 'IN_PROGRESS' CHECK(overall_status IN ('IN_PROGRESS', 'BLOCKED', 'READY_FOR_RELEASE', 'ARCHIVED')),
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -135,6 +136,8 @@ CREATE TABLE IF NOT EXISTS role_memory (
     domain_tag TEXT NOT NULL,
     lesson_learned TEXT NOT NULL,
     reusable_pattern TEXT,
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'CONSOLIDATED', 'STALE')),
+    evidence_trace_id TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -281,6 +284,7 @@ CREATE TABLE IF NOT EXISTS task_graph (
     test_command_run TEXT,
     test_output TEXT,
     exit_code INTEGER,
+    proof_id TEXT,
     completed_at DATETIME
 );
 
@@ -332,6 +336,8 @@ CREATE TABLE IF NOT EXISTS qa_bugs (
     status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'IN_FIX', 'RESOLVED', 'RETESTED_PASS', 'KNOWN_ISSUE')),
     fix_commit_or_diff TEXT,
     regression_test_name TEXT,
+    red_proof_id TEXT,
+    green_proof_id TEXT,
     justification_for_known_issue TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     resolved_at DATETIME
@@ -377,3 +383,91 @@ CREATE TABLE IF NOT EXISTS state_audit_log (
 );
 
 CREATE VIEW IF NOT EXISTS audit_log AS SELECT * FROM state_audit_log;
+
+-- ============================================================================
+-- DOMAIN 9 (v3.0): SCIENTIFIC HARNESS VERIFICATION, MEMORY 4-LAYER & EVOLUTION
+-- ============================================================================
+
+-- 1. Deterministic Test Execution Proofs (Anti-Self-Evaluation Bias & Forward/Reverse Bugfix Proof)
+CREATE TABLE IF NOT EXISTS test_execution_proofs (
+    proof_id TEXT PRIMARY KEY,          -- PRF-a1b2c3d4
+    change_id TEXT NOT NULL,
+    task_id TEXT,
+    bug_id TEXT,
+    command TEXT NOT NULL,
+    exit_code INTEGER NOT NULL,
+    tests_passed INTEGER NOT NULL DEFAULT 0,
+    tests_failed INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    log_path TEXT,
+    diff_hash TEXT,
+    proof_kind TEXT NOT NULL DEFAULT 'STANDARD' CHECK(proof_kind IN ('STANDARD', 'REGRESSION_RED', 'REGRESSION_GREEN')),
+    hmac_token TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE VIEW IF NOT EXISTS proofs AS SELECT * FROM test_execution_proofs;
+
+-- 2. Frozen Generator <-> Evaluator ATDD Sprint Contract (Anthropic 3-Agent Pattern)
+CREATE TABLE IF NOT EXISTS sprint_contracts (
+    change_id TEXT PRIMARY KEY REFERENCES change_state(change_id),
+    contract_json TEXT NOT NULL,
+    locked_by TEXT NOT NULL DEFAULT 'architect',
+    locked_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 3. SkillAlchemy 3-Bucket Evidence Admission & Provenance Ledger
+CREATE TABLE IF NOT EXISTS rule_admission_ledger (
+    rule_id TEXT PRIMARY KEY,
+    target_artifact TEXT NOT NULL,      -- 'AGENTS.md', 'context/stack.md', 'skill:build-verify', 'hook:pre-tool'
+    admission_bucket TEXT NOT NULL CHECK(admission_bucket IN ('GENERAL_RULE', 'SCOPED_REFERENCE', 'EXCLUDED')),
+    provenance_type TEXT NOT NULL CHECK(provenance_type IN ('LIVE_CMD_PROBE', 'GIT_HOTSPOT', 'TRANSCRIPT_2X', 'VERSION_DOC', 'OWNER_CONFIRMED')),
+    provenance_ref TEXT NOT NULL,
+    non_inferable_reason TEXT NOT NULL,
+    rule_summary TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE VIEW IF NOT EXISTS admission_ledger AS SELECT * FROM rule_admission_ledger;
+
+-- 4. Agent Memory Layer 3: Consolidated Memory Wiki Topics ("Dreaming" Sleep-Time Compute)
+CREATE TABLE IF NOT EXISTS memory_wiki_topics (
+    topic_id TEXT PRIMARY KEY,
+    role TEXT NOT NULL CHECK(role IN ('analyst', 'architect', 'developer', 'qa', 'intake', 'onboarder')),
+    domain_tag TEXT NOT NULL,
+    title TEXT NOT NULL,
+    consolidated_markdown TEXT NOT NULL,
+    source_note_ids_json TEXT NOT NULL,
+    occurrence_count INTEGER NOT NULL DEFAULT 1,
+    promoted_to_structural TEXT,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE VIEW IF NOT EXISTS memory_wiki AS SELECT * FROM memory_wiki_topics;
+
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_wiki_fts USING fts5(
+    topic_id,
+    role,
+    domain_tag,
+    title,
+    consolidated_markdown
+);
+
+-- 5. Unattended Run Circuit-Breaker: Harness Problem Report Tool Incidents
+CREATE TABLE IF NOT EXISTS harness_incidents (
+    incident_id TEXT PRIMARY KEY,
+    change_id TEXT,
+    phase TEXT,
+    actor_role TEXT NOT NULL,
+    category TEXT NOT NULL CHECK(category IN ('ENV_BROKEN', 'TOOL_HANG', 'MISSING_CREDENTIAL', 'HOOK_FALSE_POSITIVE', 'LOOP_LIMIT_REACHED')),
+    fingerprint TEXT NOT NULL UNIQUE,
+    detail_redacted TEXT NOT NULL,
+    occurrences INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'ACKNOWLEDGED', 'RESOLVED')),
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE VIEW IF NOT EXISTS incidents AS SELECT * FROM harness_incidents;
+
+PRAGMA user_version = 3;

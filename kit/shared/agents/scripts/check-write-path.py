@@ -103,7 +103,31 @@ def project_extra_paths(actor):
 # the built-in policy now name ROOT paths only — context/**, memory/**, openspec/** — never a
 # platform-prefixed path, since the shared workspace lives once at the root with no symlink.)
 _SCRIPT_NORM = _SCRIPT.replace("\\", "/")
-IS_CLAUDE_HOST = "/.claude/" in _SCRIPT_NORM or "/.agents/" in _SCRIPT_NORM
+IS_CLAUDE_HOST = any(tag in _SCRIPT_NORM for tag in ("/.claude/", "/.agents/", "/.codex/", "/.cursor/"))
+_SAFE_ENV_NAMES = frozenset({".env.example", ".env.sample", ".env.template", ".env.test", ".env.dist"})
+_HARNESS_PROTECTED_PREFIXES = (
+    ".agents/", ".claude/", ".codex/", ".cursor/", ".kiro/agents/", ".harness/", "bin/sdlc-", ".sdlc/"
+)
+
+
+def secret_or_harness_denied(actor, norm: str):
+    """Universal fail-closed protection for secret files and harness self-protection for named roles."""
+    if not norm:
+        return None
+    base = os.path.basename(norm).lower()
+    if base == ".env" or (base.startswith(".env.") and base not in _SAFE_ENV_NAMES):
+        if os.environ.get("SDLC_ALLOW_ENV_EDIT") != "1":
+            return f"BLOCKED: writing to secret file '{norm}' is prohibited (edit '.env.example' instead).\n"
+    if base.endswith((".pem", ".key")) or "id_rsa" in base or "id_ed25519" in base:
+        return f"BLOCKED: writing to private key file '{norm}' is prohibited.\n"
+    if actor is not None:
+        for pref in _HARNESS_PROTECTED_PREFIXES:
+            if norm.startswith(pref) or norm == pref.rstrip("/"):
+                return (
+                    f"BLOCKED: role '{actor}' may not modify harness/engine path '{norm}'. "
+                    f"Harness changes require a human-approved evolution proposal.\n"
+                )
+    return None
 
 # --- Built-in role policy (mirror of the Kiro agent JSON allowedPaths). Authoritative on the
 #     Claude host; on Kiro the agent's own JSON wins via load_allowed_paths(). Every shared
@@ -164,13 +188,16 @@ def policy_for(actor, claude_host):
 
 
 def resolve_actor(data, argv=None):
-    """Kiro wires the agent name as argv[1] → that wins. Else use Claude's stdin `agent_type`
-    (ABSENT for the main session). Returns the role name, or None for the Claude main session."""
+    """Resolve actor across all 5 hosts (Kiro argv[1], Claude/Codex/Cursor/Agy JSON, env)."""
     argv = sys.argv if argv is None else argv
     if len(argv) > 1 and str(argv[1]).strip() and not str(argv[1]).startswith("-"):
         return str(argv[1]).strip()
-    at = (data.get("agent_type") or "").strip()
-    return at or None
+    for key in ("agent_type", "subagent_type", "agentName", "actor", "role"):
+        val = (data.get(key) or "").strip()
+        if val:
+            return val
+    env_role = (os.environ.get("SDLC_ACTIVE_ROLE") or "").strip()
+    return env_role or None
 
 
 def find_agent_json(agent: str):
@@ -465,11 +492,12 @@ def decide(actor, raw_path, claude_host=None):
     if claude_host is None:
         claude_host = IS_CLAUDE_HOST
     if claude_host and actor is None:
-        # Claude bare main session = the user's DEFAULT session → unrestricted (the orchestrator is
-        # the named sdlc-* agent, which IS path-restricted via _CLAUDE_POLICY above).
-        return (True, ["* (default session — unrestricted)"], normalize_path(raw_path))
+        norm = normalize_path(raw_path)
+        if secret_or_harness_denied(None, norm):
+            return (False, ["* (secret files blocked)"], norm)
+        return (True, ["* (default session — unrestricted)"], norm)
     if claude_host:
-        allowed = policy_for(actor, claude_host)            # Claude host: built-in policy wins
+        allowed = policy_for(actor, claude_host)            # Claude/Agy/Codex/Cursor host: built-in policy wins
     else:
         allowed = load_allowed_paths(actor) if actor else None  # Kiro JSON = source of truth
         if allowed is None:
@@ -483,6 +511,8 @@ def decide(actor, raw_path, claude_host=None):
     if not allowed:
         return (False, allowed, "")
     norm = normalize_path(raw_path)
+    if secret_or_harness_denied(actor, norm):
+        return (False, allowed, norm)
     if not path_allowed(norm, allowed):
         return (False, allowed, norm)
     # Path is allowed by the glob — but a legacy shared memory/cross-spec path is hard-blocked
@@ -505,43 +535,87 @@ def main():
         sys.stderr.write("BLOCKED: check-write-path could not parse hook input (fail-closed).\n")
         sys.exit(2)
 
+    is_agy_hook = "toolCall" in data
+    is_cursor_hook = "hook_event_name" in data and str(data.get("hook_event_name", ""))[:1].islower()
     actor = resolve_actor(data)
     ti = data.get("tool_input") or data.get("toolInput") or {}
-    raw_path = ti.get("file_path") or ti.get("path") or data.get("path") or ""
-    allowed_ok, allowed, norm = decide(actor, raw_path)
+    tc_args = (data.get("toolCall") or {}).get("args") or {}
+    raw_path = ti.get("file_path") or ti.get("path") or tc_args.get("Path") or data.get("file_path") or data.get("path") or ""
+    allowed_ok, allowed, norm = decide(actor, raw_path, claude_host=IS_CLAUDE_HOST or is_agy_hook or is_cursor_hook)
+
+    def _finish_allow():
+        if is_agy_hook:
+            sys.stdout.write(json.dumps({"decision": "allow"}) + "\n")
+        elif is_cursor_hook:
+            sys.stdout.write(json.dumps({"permission": "allow"}) + "\n")
+        sys.exit(0)
+
+    def _emit_span_safe(reason_msg: str):
+        try:
+            for cand in (
+                os.path.join(_PROJECT_ROOT, ".agents", "engine"),
+                os.path.join(_PROJECT_ROOT, ".claude", "engine"),
+                os.path.join(_PROJECT_ROOT, "kit", "shared", "engine"),
+            ):
+                if os.path.isfile(os.path.join(cand, "telemetry.py")):
+                    if cand not in sys.path:
+                        sys.path.insert(0, cand)
+                    from telemetry import emit_otel_span
+                    emit_otel_span(
+                        span_kind="hook_guard",
+                        name="check-write-path",
+                        actor_role=actor or "main",
+                        attrs={
+                            "hook.decision": "deny",
+                            "target_path": norm or os.path.basename(raw_path or ""),
+                            "reason": reason_msg.strip().splitlines()[0][:180],
+                        },
+                        status="ERROR",
+                        error_type="WRITE_POLICY_BLOCK",
+                    )
+                    break
+        except Exception:
+            pass
+
+    def _finish_deny(msg: str):
+        _emit_span_safe(msg)
+        if is_agy_hook:
+            sys.stdout.write(json.dumps({"decision": "deny", "reason": msg.strip()}) + "\n")
+            sys.exit(0)
+        if is_cursor_hook:
+            sys.stdout.write(json.dumps({"permission": "deny", "user_message": msg.strip()}) + "\n")
+            sys.exit(2)
+        sys.stderr.write(msg)
+        sys.exit(2)
 
     if allowed is None or (not allowed):
         who = actor or "the main session"
-        sys.stderr.write(f"BLOCKED: no write allow-list resolved for '{who}' (fail-closed).\n")
-        sys.exit(2)
+        _finish_deny(f"BLOCKED: no write allow-list resolved for '{who}' (fail-closed).\n")
 
     if allowed_ok:
         deny = preserve(norm, ti)   # snapshot context/memory; block a memory-section deletion
         if deny:
-            sys.stderr.write(deny)
-            sys.exit(2)
-        sys.exit(0)
+            _finish_deny(deny)
+        _finish_allow()
 
-    # Distinguish a LEGACY-SHARED-PATH or CODE-file rejection (path was fine, content/target isn't)
-    # from a plain path rejection, so the agent gets the actionable message instead of a misleading
-    # "path not allowed".
+    sec_deny = secret_or_harness_denied(actor, norm)
+    if sec_deny:
+        _finish_deny(sec_deny)
+
     if path_allowed(norm, allowed):
         legacy_deny = legacy_shared_memory_denied(norm)
         if legacy_deny:
-            sys.stderr.write(legacy_deny)
-            sys.exit(2)
-        code_deny = code_write_denied(actor, norm, IS_CLAUDE_HOST)
+            _finish_deny(legacy_deny)
+        code_deny = code_write_denied(actor, norm, IS_CLAUDE_HOST or is_agy_hook)
         if code_deny:
-            sys.stderr.write(code_deny)
-            sys.exit(2)
+            _finish_deny(code_deny)
 
     who = actor or "the main session (orchestrator)"
-    sys.stderr.write(
+    _finish_deny(
         f"BLOCKED: {who} cannot write to {norm}.\n"
         f"  Allowed: {', '.join(allowed[:6])}{' …' if len(allowed) > 6 else ''}\n"
         f"  Code is written ONLY by the developer agent (S4); other roles write specs/artifacts.\n"
     )
-    sys.exit(2)
 
 
 def _self_test():

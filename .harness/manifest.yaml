@@ -1,0 +1,54 @@
+schema_version: "3.0"
+kit_version: "3.0.0"
+project_title: "SDLC Kit"
+model_tier: "frontier-lean"
+target_model_baseline: "gemini-4-carbon | claude-opus-5.5 | gpt-6-astra"
+last_unhobble_audit: "2026-12-13"
+next_scheduled_audit: "2027-03-13"
+target_runtimes:
+  - agy
+  - claude
+  - codex
+  - cursor
+  - kiro
+methodology: "skillalign+skillalchemy+controls-matrix+autoharness+probe-and-refine+meta-harness+unhobbling"
+
+scaffolding_registry:
+  - id: "SCAF-01-WRITE-FENCE-HOOK"
+    layer: "hooks"
+    path: "agents/scripts/check-write-path.py"
+    ablatable: false
+    rationale: "Hard role write-fence and harness self-protection outside LLM control."
+  - id: "SCAF-02-SHELL-AND-SECRETS-GUARD"
+    layer: "hooks"
+    path: "agents/scripts/check-shell-command.py"
+    ablatable: false
+    rationale: "Blocks secret exfiltration (.env), Engine Isolation violations, and destructive shell ops."
+  - id: "SCAF-03-READ-SECRETS-GUARD"
+    layer: "hooks"
+    path: "agents/scripts/check-read-and-secrets.py"
+    ablatable: false
+    rationale: "Blocks reading private keys, .env credentials, and engine internals by domain roles."
+  - id: "SCAF-04-TEST-PROOF-VERIFIER"
+    layer: "scripts"
+    path: "bin/sdlc-test-run"
+    ablatable: false
+    rationale: "Eliminates LLM Self-Evaluation Bias via HMAC execution proofs and Forward/Reverse checks."
+  - id: "SCAF-05-FAST-SYNTAX-LINT-HOOK"
+    layer: "hooks"
+    path: "agents/scripts/post-edit-fast-lint.py"
+    created_for_model: "claude-sonnet-4.6"
+    ablatable: true
+    failure_mode_addressed: "Catches immediate edit-time syntax errors before multi-file drift (SWE-agent +3 pts)."
+  - id: "SCAF-06-STOP-GATE-LOOP-LIMIT"
+    layer: "hooks"
+    path: "agents/scripts/verify-stop-gate.py"
+    created_for_model: "claude-sonnet-4.6"
+    ablatable: true
+    failure_mode_addressed: "Prevents premature stop mid-task with bounded loop_limit=5 (MAST FM-1.3/FM-1.5)."
+  - id: "SCAF-07-MULTI-ROLE-HANDOFF-TINY"
+    layer: "topology"
+    path: "skills/sdlc-orchestration-core/SKILL.md"
+    created_for_model: "claude-sonnet-4.6"
+    ablatable: true
+    failure_mode_addressed: "Disabled by default in frontier-lean for tiny/bugfix tasks to avoid +55% subagent tax."

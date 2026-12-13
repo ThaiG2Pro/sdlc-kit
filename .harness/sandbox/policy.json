@@ -1,0 +1,36 @@
+{
+  "$note": "Defense-in-depth OS Sandbox Policy (Seatbelt on macOS / bubblewrap on Linux).",
+  "enabled": true,
+  "failIfUnavailable": true,
+  "allowUnsandboxedCommands": false,
+  "filesystem": {
+    "workspaceWrite": true,
+    "deniedReadPaths": [
+      ".env",
+      ".env.local",
+      ".env.production",
+      ".env.staging",
+      "~/.ssh/**",
+      "~/.aws/**",
+      "~/.config/gcloud/**",
+      "~/.kube/config",
+      "~/.npmrc",
+      "~/.pypirc"
+    ],
+    "deniedWritePaths": [
+      ".agents/**",
+      ".claude/**",
+      ".codex/**",
+      ".cursor/hooks.json",
+      ".harness/**",
+      "bin/sdlc-*"
+    ]
+  },
+  "network": {
+    "default": "deny",
+    "allowedDomains": [
+      "localhost",
+      "127.0.0.1"
+    ]
+  }
+}

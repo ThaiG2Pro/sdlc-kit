@@ -19,14 +19,15 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const KIT_ROOT = resolve(__dirname, '..');
 const KIT_SRC = join(KIT_ROOT, 'kit');
 const SHARED_SRC = join(KIT_SRC, 'shared');
+const CANONICAL_SRC = join(KIT_SRC, 'canonical');
 const TARGETS_SRC = join(KIT_SRC, 'targets');
 const KIT_VERSION = (() => {
   try { return JSON.parse(readFileSync(join(KIT_ROOT, 'package.json'), 'utf8')).version || '0.0.0'; }
   catch { return '0.0.0'; }
 })();
 
-// Per-platform output directory under the user's project.
-const TARGET_DIRS = { kiro: '.kiro', claude: '.claude', agy: '.agents' };
+// Per-platform output directory under the user's project (5 targets — Locked Decision D1).
+const TARGET_DIRS = { agy: '.agents', claude: '.claude', codex: '.codex', cursor: '.cursor', kiro: '.kiro' };
 const KNOWN_TARGETS = Object.keys(TARGET_DIRS);
 
 // ---- args ----
@@ -152,7 +153,7 @@ const GI_END = '# <<< kiro-sdlc-kit <<<';
 // from descending into it, which kills every `!` negation below it (even ones in a higher-precedence
 // layer) and silently hides teammates' NEW `.kiro/specs/` docs — a real, observed data-loss near-miss.
 // `!.kiro/specs/` re-opens the one subtree teams commit (legacy Kiro spec format, still in active use).
-const GITIGNORE_PATTERNS = ['.claude/', '.kiro/*', '!.kiro/specs/', '.agents/', '.sdlc/', '/sdlc.config.json', '/pipelines.json', 'memory/*/_index.md', '/context/'];
+const GITIGNORE_PATTERNS = ['.claude/', '.kiro/*', '!.kiro/specs/', '.agents/', '.codex/', '.cursor/', '.sdlc/', '/sdlc.config.json', '/pipelines.json', '/context/'];
 
 // PERSONAL-layer block for `--global-ignore` — written to the machine-level git ignore file, never
 // to any repo. The "3-layer" rationale: a repo's .gitignore is version-controlled, so a kit block
@@ -213,12 +214,12 @@ function parseTargetList(s) {
   if (s == null) return null;
   const v = String(s).trim().toLowerCase();
   if (v === '') return null;
-  if (v === 'all') return ['agy', 'claude', 'kiro'];
+  if (v === 'all') return ['agy', 'claude', 'codex', 'cursor', 'kiro'];
   if (v === 'both') return ['kiro', 'claude'];
   const parts = v.split(',').map((x) => x.trim()).filter(Boolean);
   for (const p of parts) {
     if (!KNOWN_TARGETS.includes(p)) {
-      die(`unknown --target "${p}". Use one of: agy, claude, kiro, all, both (or agy,claude,kiro).`);
+      die(`unknown --target "${p}". Use one of: agy, claude, codex, cursor, kiro, all (or comma-separated).`);
     }
   }
   return KNOWN_TARGETS.filter((t) => parts.includes(t));
@@ -226,21 +227,135 @@ function parseTargetList(s) {
 
 async function promptTarget(rl) {
   log('\n  Which platform(s) should this kit target?');
-  log('    1) All (Antigravity + Claude Code + Kiro)   [default]');
+  log('    1) All 5 (Antigravity + Claude Code + Codex + Cursor + Kiro)   [default]');
   log('    2) Antigravity (agy) only');
   log('    3) Claude Code only');
-  log('    4) Kiro IDE only');
+  log('    4) OpenAI Codex only');
+  log('    5) Cursor only');
+  log('    6) Kiro IDE only');
   const ans = (await rl.question('  Choice [1]: ')).trim().toLowerCase();
   const map = {
-    '': ['agy', 'claude', 'kiro'], '1': ['agy', 'claude', 'kiro'], 'all': ['agy', 'claude', 'kiro'],
+    '': ['agy', 'claude', 'codex', 'cursor', 'kiro'],
+    '1': ['agy', 'claude', 'codex', 'cursor', 'kiro'],
+    'all': ['agy', 'claude', 'codex', 'cursor', 'kiro'],
     '2': ['agy'], 'agy': ['agy'], 'antigravity': ['agy'],
     '3': ['claude'], 'claude': ['claude'],
-    '4': ['kiro'], 'kiro': ['kiro'],
+    '4': ['codex'], 'codex': ['codex'],
+    '5': ['cursor'], 'cursor': ['cursor'],
+    '6': ['kiro'], 'kiro': ['kiro'],
     'both': ['kiro', 'claude'],
   };
   const sel = map[ans];
-  if (!sel) { log(`  (unrecognized "${ans}" — defaulting to All)`); return ['agy', 'claude', 'kiro']; }
+  if (!sel) { log(`  (unrecognized "${ans}" — defaulting to All 5)`); return ['agy', 'claude', 'codex', 'cursor', 'kiro']; }
   return sel;
+}
+
+// Compile canonical agents from kit/canonical/agents.json into target-native files (zero prose duplication).
+function compileCanonicalAgents(platform, outDir, platformVals) {
+  const canonPath = join(CANONICAL_SRC, 'agents.json');
+  if (!existsSync(canonPath)) return 0;
+  const spec = JSON.parse(readFileSync(canonPath, 'utf8'));
+  const agentsDir = join(outDir, 'agents');
+  mkdirSync(agentsDir, { recursive: true });
+  let count = 0;
+
+  for (const ag of spec.agents || []) {
+    const body = applyTokens((ag.body || []).join('\n'), platformVals);
+    let content = '';
+    if (platform === 'agy') {
+      content = [
+        '---',
+        `name: ${ag.name}`,
+        `description: ${JSON.stringify(ag.description)}`,
+        'mainAgent: true',
+        'model: inherit',
+        `tools: [${(ag.agyTools || []).join(', ')}]`,
+        '---',
+        '',
+        body,
+        '',
+      ].join('\n');
+    } else if (platform === 'claude') {
+      content = [
+        '---',
+        `name: ${ag.name}`,
+        `description: ${JSON.stringify(ag.description)}`,
+        `tools: ${ag.claudeTools}`,
+        'model: inherit',
+        '---',
+        '',
+        body,
+        '',
+      ].join('\n');
+    } else {
+      // codex, cursor, kiro markdown prompt body
+      content = [
+        '---',
+        `name: ${ag.name}`,
+        `description: ${JSON.stringify(ag.description)}`,
+        '---',
+        '',
+        body,
+        '',
+      ].join('\n');
+    }
+    writeFileSync(join(agentsDir, `${ag.name}.md`), content);
+    count++;
+  }
+  return count;
+}
+
+// Generate OpenAI Codex agents/openai.yaml metadata for every skill under .agents/skills/ (or .codex/skills/).
+function compileCodexOpenaiYaml(targetDir) {
+  const skillsDir = join(targetDir, 'skills');
+  if (!existsSync(skillsDir)) return 0;
+  const sideEffectSkills = new Set(['build-verify', 'sdlc-harness-forge', 'sprint-retro']);
+  let count = 0;
+  for (const name of readdirSync(skillsDir)) {
+    const skDir = join(skillsDir, name);
+    if (!existsSync(join(skDir, 'SKILL.md'))) continue;
+    const agentsDir = join(skDir, 'agents');
+    mkdirSync(agentsDir, { recursive: true });
+    const allowImplicit = !sideEffectSkills.has(name);
+    const yaml = [
+      'interface:',
+      `  display_name: "${name}"`,
+      `  short_description: "SDLC Kit v3.0 ${name} workflow"`,
+      'policy:',
+      `  allow_implicit_invocation: ${allowImplicit ? 'true' : 'false'}`,
+      'dependencies:',
+      '  tools:',
+      '    - type: "mcp"',
+      '      value: "sdlc-context"',
+      '',
+    ].join('\n');
+    writeFileSync(join(agentsDir, 'openai.yaml'), yaml);
+    count++;
+  }
+  return count;
+}
+
+// Emit canonical root AGENTS.md (<=100 lines, <30 KiB) and .harness/ IR artifacts.
+function scaffoldCanonicalRoot(vals) {
+  const agentsSrc = join(CANONICAL_SRC, 'AGENTS.md');
+  if (existsSync(agentsSrc)) {
+    const out = applyTokens(readFileSync(agentsSrc, 'utf8'), { ...vals, PLATFORM_DIR: '.agents' });
+    writeFileSync(join(TARGET, 'AGENTS.md'), out);
+    log('  ✓ established canonical root AGENTS.md (<=100 lines, Xu & Wu precedence + compressed skill index)');
+  }
+  const harnessSrc = join(CANONICAL_SRC, 'harness');
+  if (existsSync(harnessSrc)) {
+    const harnessDst = join(TARGET, '.harness');
+    let n = 0;
+    for (const rel of walk(harnessSrc)) {
+      const dst = join(harnessDst, rel);
+      mkdirSync(dirname(dst), { recursive: true });
+      const raw = readFileSync(join(harnessSrc, rel), 'utf8');
+      writeFileSync(dst, applyTokens(raw, vals));
+      n++;
+    }
+    log(`  ✓ established Canonical IR → ./.harness/ (${n} file(s): manifest.yaml, sandbox/policy.json, error-taxonomy.json)`);
+  }
 }
 
 // Build the source map for one platform: shared/** overlaid by targets/<platform>/**.
@@ -339,13 +454,33 @@ function applyTarget(ctx, vals) {
       continue;
     }
     mkdirSync(dirname(dst), { recursive: true });
-    if (platform === 'claude' && rel === 'settings.json' && existsSync(dst)) {
-      // Merge rather than clobber: preserve user-added enabledPlugins/env/model/permissions.
+    if (platform === 'claude' && rel === 'settings.json') {
+      // Compile OS Sandbox policy directly from Canonical IR (.harness/sandbox/policy.json)
       const kitJson = JSON.parse(applyTokens(readFileSync(src, 'utf8'), platformVals));
-      let userJson = {};
-      try { userJson = JSON.parse(readFileSync(dst, 'utf8')); } catch { /* corrupt → kit wins */ }
-      writeFileSync(dst, JSON.stringify(mergeClaudeSettings(kitJson, userJson), null, 2) + '\n');
-      log('  ✓ merged settings.json (kit security policy refreshed; your enabledPlugins/env/model + extra permissions kept)');
+      const canonSandboxPath = join(CANONICAL_SRC, 'harness', 'sandbox', 'policy.json');
+      if (existsSync(canonSandboxPath)) {
+        try {
+          const sp = JSON.parse(readFileSync(canonSandboxPath, 'utf8'));
+          kitJson.sandbox = {
+            enabled: sp.enabled !== false,
+            failIfUnavailable: sp.failIfUnavailable !== false,
+            allowUnsandboxedCommands: sp.allowUnsandboxedCommands === true,
+            network: {
+              allowedDomains: Array.isArray(sp.network?.allowedDomains) ? sp.network.allowedDomains : ['localhost', '127.0.0.1'],
+            },
+          };
+        } catch { /* fallback to kitJson.sandbox */ }
+      }
+      if (existsSync(dst)) {
+        // Merge rather than clobber: preserve user-added enabledPlugins/env/model/permissions.
+        let userJson = {};
+        try { userJson = JSON.parse(readFileSync(dst, 'utf8')); } catch { /* corrupt → kit wins */ }
+        writeFileSync(dst, JSON.stringify(mergeClaudeSettings(kitJson, userJson), null, 2) + '\n');
+        log('  ✓ merged settings.json (sandbox compiled from Canonical IR; user plugins/env/model kept)');
+      } else {
+        writeFileSync(dst, JSON.stringify(kitJson, null, 2) + '\n');
+        log('  ✓ compiled settings.json (with Canonical IR OS sandbox policy)');
+      }
       tokened++; copied++;
       continue;
     }
@@ -376,11 +511,22 @@ function applyTarget(ctx, vals) {
   // doctor.mjs validates Kiro agent JSON + resources[] + the context map; doctor-claude.mjs is its
   // Claude counterpart (validates CLAUDE.md @imports, commands/subagents, the Edit-tool invariant,
   // and settings.json hook/tool wiring) — each ships only to its own platform.
+  // Hard Clean Baton v1 (Locked Decision D2): only lean v3 tools installed; prune legacy baton tools if present.
   const TOOLS_BY_PLATFORM = {
-    kiro: ['context-map.mjs', 'context-check.mjs', 'doctor.mjs', 'apply-stack.mjs', 'pipeline-guard.mjs', 'cpp-guard.mjs', 'state-set.mjs', 'state-schema.mjs', 'baton-compact.mjs'],
-    claude: ['context-check.mjs', 'doctor-claude.mjs', 'apply-stack.mjs', 'pipeline-guard.mjs', 'cpp-guard.mjs', 'state-set.mjs', 'state-schema.mjs', 'baton-compact.mjs'],
-    agy: ['context-check.mjs', 'apply-stack.mjs', 'pipeline-guard.mjs', 'cpp-guard.mjs', 'state-set.mjs', 'state-schema.mjs', 'baton-compact.mjs'],
+    kiro: ['context-map.mjs', 'context-check.mjs', 'doctor.mjs', 'apply-stack.mjs'],
+    claude: ['context-check.mjs', 'doctor-claude.mjs', 'apply-stack.mjs'],
+    agy: ['context-check.mjs', 'apply-stack.mjs'],
+    codex: ['context-check.mjs', 'apply-stack.mjs'],
+    cursor: ['context-check.mjs', 'apply-stack.mjs'],
   };
+  const LEGACY_BATON_TOOLS = ['pipeline-guard.mjs', 'cpp-guard.mjs', 'state-set.mjs', 'state-schema.mjs', 'baton-compact.mjs'];
+  for (const oldTool of LEGACY_BATON_TOOLS) {
+    const oldPath = join(outDir, 'tools', oldTool);
+    if (existsSync(oldPath)) {
+      rmSync(oldPath, { force: true });
+      log(`  ✓ pruned legacy Baton v1 tool ${label}/tools/${oldTool}`);
+    }
+  }
   for (const tool of TOOLS_BY_PLATFORM[platform] || []) {
     const toolSrc = join(KIT_ROOT, 'bin', 'lib', tool);
     if (existsSync(toolSrc)) {
@@ -389,6 +535,15 @@ function applyTarget(ctx, vals) {
       copyFileSync(toolSrc, toolDst);
       log(`  ✓ installed ${label}/tools/${tool}`);
     }
+  }
+
+  // Compile all 9 roles from Canonical IR (kit/canonical/agents.json) — eliminates manual prose drift.
+  const compiledAgents = compileCanonicalAgents(platform, outDir, platformVals);
+  if (compiledAgents) log(`  ✓ compiled ${compiledAgents} canonical agents → ${label}/agents/*.md`);
+
+  if (platform === 'codex') {
+    const yCount = compileCodexOpenaiYaml(outDir);
+    if (yCount) log(`  ✓ generated ${yCount} Codex agents/openai.yaml policy file(s)`);
   }
 
   // Antigravity (agy): establish project root GEMINI.md for immediate auto-discovery
@@ -613,7 +768,11 @@ function scaffoldBinariesAndEngine(targets) {
   const targetBinDir = join(TARGET, 'bin');
   mkdirSync(targetBinDir, { recursive: true });
 
-  const binaries = ['sdlc-ctx', 'sdlc-mcp', 'sdlc-setup', 'sdlc-demo'];
+  const binaries = [
+    'sdlc-ctx', 'sdlc-mcp', 'sdlc-setup', 'sdlc-demo',
+    'sdlc-test-run', 'sdlc-doctor', 'sdlc-forensics',
+    'sdlc-doc-garden', 'sdlc-skillscan', 'sdlc-unhobble',
+  ];
   let installed = 0;
   for (const b of binaries) {
     const src = join(KIT_ROOT, 'bin', b);
@@ -1001,86 +1160,22 @@ async function main() {
   // per-platform strip in applyTarget never discards data: scaffold ./context/ (migrating any older
   // real per-platform context dir), then migrate any older real per-platform docs/memory to root.
   if (mainWorktree) setupWorktree(mainWorktree);
+  scaffoldCanonicalRoot(vals);
   scaffoldRootContext(targets, vals);
   scaffoldRootConfig(vals);
-  // docs/ workspace (intake's extra-docs/ ticket packages; project docs). memory/ baton workspace.
-  // Both live ONCE at the root and are read root-relative by both platforms.
   migrateRealDirToRoot('docs', targets);
-  migrateRealDirToRoot('memory', targets);
   { const d = join(TARGET, 'docs'); if (!existsSync(d)) { mkdirSync(d, { recursive: true }); log('  ✓ created docs/ (shared root)'); } }
-  { const d = join(TARGET, 'memory'); if (!existsSync(d)) { mkdirSync(d, { recursive: true }); log('  ✓ created memory/ (shared root)'); } }
-  // Upgrade path: split any legacy shared memory/<role>.md + openspec/_cross-spec-context.md (one
-  // file every change appended to — a merge-conflict magnet across isolated change branches) into
-  // one file per change. No-op once already migrated or on a fresh install.
-  migrateSharedMemoryAndCrossSpecToPerChange();
-  // Seed/refresh the per-role digest (_index.md) from whatever per-change fragments exist now —
-  // covers both the split above and fragments from a prior install that predates the digest feature.
-  backfillMemoryIndex();
 
   // Apply each target.
   for (const c of ctxs) applyTarget(c, vals);
 
-  // Optionally manage the project's .gitignore (kit-owned framework + config block). Project-wide,
-  // so run ONCE after all targets are applied.
+  // Optionally manage the project's .gitignore (kit-owned framework + config block).
   if (doGitignore) updateGitignore();
 
-  // Install SDLC Context Engine executables into ./bin/ and initialize SQLite database + MCP
+  // Install SDLC Context Engine & v3 Harness executables into ./bin/ and initialize SQLite DB + MCP
   scaffoldBinariesAndEngine(targets);
 
-  // OpenSpec workspace (spec-driven backend) — project-global, run ONCE for all selected targets.
-  let hasOpenspec = false;
-  try { execSync('openspec --version', { stdio: 'ignore' }); hasOpenspec = true; } catch { /* not installed */ }
-  if (hasOpenspec) {
-    const OPENSPEC_TOOL_MAP = { agy: 'antigravity', claude: 'claude', kiro: 'kiro' };
-    const toolsArg = targets.map((t) => OPENSPEC_TOOL_MAP[t] || t).join(',');
-    try {
-      execSync(`openspec init --tools ${toolsArg} --force`, { cwd: TARGET, stdio: 'ignore' });
-      log(`\n  ✓ openspec init --tools ${toolsArg} (openspec/ + per-tool skills/prompts)`);
-    } catch (e) { log(`\n  ! openspec init failed: ${e.message}`); }
-
-    // Install the kit's per-artifact rules into openspec/config.yaml so `openspec instructions`
-    // emits them in its <rules> block. The role agents carry NO inline format for
-    // proposal/spec/design/tasks — the conventions live here, deterministically installed.
-    // Marker-bounded (same pattern as the kit .gitignore block) so `--force` REFRESHES the kit-owned
-    // rules whenever openspec-rules.yaml changes upstream, without clobbering any project-specific
-    // rules a user hand-added outside the markers. Previously this checked "does `rules:` exist at
-    // all" and left it untouched forever once installed — a kit-side rule fix (e.g. a new scope=tiny
-    // exception) then silently never reached an already-onboarded project even after `--force`.
-    try {
-      const cfgPath = join(TARGET, 'openspec', 'config.yaml');
-      const rulesSrc = join(SHARED_SRC, 'ai', 'openspec-rules.yaml');
-      const RULES_START = '# --- kiro-sdlc-kit rules (managed by `init --force` — add project-specific rules OUTSIDE these markers) ---';
-      const RULES_END = '# --- end kiro-sdlc-kit rules ---';
-      if (existsSync(cfgPath) && existsSync(rulesSrc)) {
-        const cfg = readFileSync(cfgPath, 'utf8');
-        const rulesBlock = readFileSync(rulesSrc, 'utf8').replace(/\s*$/, '');
-        const managedBlock = `${RULES_START}\n${rulesBlock}\n${RULES_END}\n`;
-        const si = cfg.indexOf(RULES_START), ei = cfg.indexOf(RULES_END);
-        if (si !== -1 && ei !== -1) {
-          writeFileSync(cfgPath, cfg.slice(0, si) + managedBlock + cfg.slice(ei + RULES_END.length).replace(/^\n/, ''));
-          log('  ✓ refreshed kit-managed rules: block in openspec/config.yaml');
-        } else if (/^rules:/m.test(cfg)) {
-          // Legacy unmarked install (pre-dates the marker fix). `rules:` was always appended LAST,
-          // so everything from that line to EOF is the kit's old block — replace it with the fresh
-          // marked one. If you had hand-customized it, check `git diff` and re-add your rules OUTSIDE
-          // the new markers.
-          const idx = cfg.search(/^rules:/m);
-          writeFileSync(cfgPath, cfg.slice(0, idx).replace(/\s*$/, '') + '\n\n' + managedBlock);
-          log('  ✓ migrated unmarked rules: block in openspec/config.yaml to the managed, refreshable form');
-          log('    (hand-customized it before? check `git diff` and re-add your rules OUTSIDE the markers)');
-        } else {
-          writeFileSync(cfgPath, cfg.replace(/\s*$/, '') + '\n\n' + managedBlock);
-          log('  ✓ installed kit per-artifact rules into openspec/config.yaml');
-        }
-      }
-    } catch (e) { log(`  ! could not install openspec rules: ${e.message}`); }
-  } else {
-    log('\n  ! openspec CLI not found — this kit uses OpenSpec as its spec workspace. Install then re-run init:');
-    log('      npm install -g @fission-ai/openspec@latest');
-  }
-
-  // Wire context → each Kiro agent's resources[] from .kiro/context-map.json. Runs LAST so the
-  // root openspec/ (created by openspec init above) exists — context-map.json lists `openspec` as a KB.
+  // Wire context → each Kiro agent's resources[] from .kiro/context-map.json.
   for (const c of ctxs) {
     if (c.platform !== 'kiro') continue;
     log('\n  Wiring context → agents (context-map):');
@@ -1088,7 +1183,7 @@ async function main() {
     catch (e) { log(`  ! context-map skipped: ${e.message}`); }
   }
 
-  printNextSteps(targets, hasOpenspec);
+  log('\n  ✓ SDLC Kit v3.0 ready. Run `bin/sdlc-doctor` to verify all installed targets.\n');
 }
 
 main().catch((e) => die(e.message));

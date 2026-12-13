@@ -51,7 +51,23 @@ import sys
 # not the bare main session). On Kiro the actor always arrives via argv[1], so a missing actor is a
 # misconfiguration → fail closed (restricted).
 _SCRIPT_NORM = os.path.abspath(__file__).replace("\\", "/")
-IS_CLAUDE_HOST = "/.claude/" in _SCRIPT_NORM or "/.agents/" in _SCRIPT_NORM
+IS_CLAUDE_HOST = any(tag in _SCRIPT_NORM for tag in ("/.claude/", "/.agents/", "/.codex/", "/.cursor/"))
+_DOMAIN_ISOLATED_ROLES = frozenset({
+    "analyst", "architect", "qa", "intake", "onboarder", "context-refresh", "sdlc-full", "sdlc-fast"
+})
+
+# Universal destructive / secret-leakage shell patterns blocked for ALL actors (incl. developer & main)
+_UNIVERSAL_DENY = [
+    (re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:/\s*$|/\*|\~/?\s*$)"), "catastrophic root/home deletion (`rm -rf /` or `~`)"),
+    (re.compile(r"\bgit\s+push\b[^|;&]*?(?:--force|-f)\b[^|;&]*?\b(?:main|master|production)\b"), "force-push to protected branch"),
+    (re.compile(r"\b(?:cat|head|tail|less|more|sed|awk|bat)\b[^|;&]*?(?:^|[\s/'\"])\.env(?:\.(?!example\b|sample\b|template\b|test\b|dist\b)[A-Za-z0-9_.-]+)?(?:$|[\s'\"])"), "reading secret `.env` file via shell"),
+]
+
+# Engine Isolation in shell: domain roles may not inspect harness engine internals or raw SQLite DBs
+_ENGINE_ISOLATION_DENY = [
+    (re.compile(r"(?:\.(?:agents|claude|codex|cursor|kiro)/engine/|\.sdlc/(?:branches/|session\.db))"), "Engine Isolation violation (domain roles must use MCP `sdlc_*` tools)"),
+    (re.compile(r"\bsqlite3\b[^|;&]*?\.sdlc/"), "direct sqlite3 query on `.sdlc/` DB (use MCP `sdlc_*` tools)"),
+]
 
 # Harmless redirections that do NOT touch project files — stripped before the write-redirect check.
 _DEVNULL = re.compile(r"""(?:\d*|&)>>?\s*/dev/null""")          # 2>/dev/null, >/dev/null, &>/dev/null
@@ -168,22 +184,24 @@ _BRANCH_SWITCH = [
 _KIT_SCRIPT = re.compile(
     r"\b(?:python3?|node)\s+(?:\./)?\.(?:kiro|claude|agents)/(?:skills|tools)/[^\s|;&]+\.(?:py|mjs|js)\b")
 
-# Sanctioned SDLC Context Engine CLI & MCP: kit-owned, writes only to .sdlc/session.db
+# Sanctioned SDLC Context Engine & v3 Harness CLI tools: kit-owned
 _SDLC_CTX = re.compile(
-    r"(?:(?:\./)?bin/sdlc-(?:ctx|mcp)\b|(?:\./)?kit/shared/engine/(?:cli|mcp_server)\.py\b|\bsdlc-(?:ctx|mcp)\b)")
+    r"(?:(?:\./)?bin/sdlc-(?:ctx|mcp|test-run|doctor|forensics|doc-garden|skillscan|unhobble)\b|"
+    r"(?:\./)?kit/shared/engine/(?:cli|mcp_server)\.py\b|\bsdlc-(?:ctx|mcp|test-run|doctor|forensics|doc-garden|skillscan|unhobble)\b)"
+)
 
 
 def resolve_actor(data, argv=None):
-    """Resolve the acting role across both hosts.
-      • Kiro   wires the agent name as argv[1] → that wins.
-      • Claude puts `agent_type` in the stdin JSON for a Task subagent; it is ABSENT for the
-        main session.
-    Returns the role name, or None for the Claude main session (i.e. the orchestrator)."""
+    """Resolve the acting role across all 5 hosts (Kiro argv[1], Claude/Codex/Cursor/Agy JSON, env)."""
     argv = sys.argv if argv is None else argv
     if len(argv) > 1 and str(argv[1]).strip() and not str(argv[1]).startswith("-"):
         return str(argv[1]).strip()
-    at = (data.get("agent_type") or "").strip()
-    return at or None
+    for key in ("agent_type", "subagent_type", "agentName", "actor", "role"):
+        val = (data.get(key) or "").strip()
+        if val:
+            return val
+    env_role = (os.environ.get("SDLC_ACTIVE_ROLE") or "").strip()
+    return env_role or None
 
 
 def actor_class(actor, claude_host=None):
@@ -211,11 +229,20 @@ def _is_isolation_branch_op(command: str) -> bool:
     return any(rx.match(cmd) for rx in _BRANCH_CREATE + _BRANCH_SWITCH)
 
 
-def classify(command: str, cls: str = "restricted"):
-    """Return a human-readable reason if `command` would mutate the filesystem for an actor of
-    policy class `cls`, else None (allowed)."""
+def classify(command: str, cls: str = "restricted", actor: str = None):
+    """Return a human-readable reason if `command` violates security or role shell policy, else None."""
     if not command or not command.strip():
         return None
+    # 1. Universal secret & catastrophic-command guard (every actor unless explicitly opted out)
+    if os.environ.get("SDLC_ALLOW_UNSAFE_SHELL") != "1":
+        for rx, label in _UNIVERSAL_DENY:
+            if rx.search(command):
+                return label
+    # 2. Engine Isolation for domain roles
+    if actor in _DOMAIN_ISOLATED_ROLES:
+        for rx, label in _ENGINE_ISOLATION_DENY:
+            if rx.search(command):
+                return label
     if cls in ("developer", "default"):
         return None  # developer = the code-writing role; default = the user's own session — full shell
     if cls == "orchestrator" and _is_isolation_branch_op(command):
@@ -240,6 +267,34 @@ def classify(command: str, cls: str = "restricted"):
     return None
 
 
+def _emit_span_safe(actor, command: str, reason: str) -> None:
+    try:
+        for cand in (
+            os.path.join(_PROJECT_ROOT, ".agents", "engine"),
+            os.path.join(_PROJECT_ROOT, ".claude", "engine"),
+            os.path.join(_PROJECT_ROOT, "kit", "shared", "engine"),
+        ):
+            if os.path.isfile(os.path.join(cand, "telemetry.py")):
+                if cand not in sys.path:
+                    sys.path.insert(0, cand)
+                from telemetry import emit_otel_span
+                emit_otel_span(
+                    span_kind="hook_guard",
+                    name="check-shell-command",
+                    actor_role=actor or "main",
+                    attrs={
+                        "hook.decision": "deny",
+                        "command_preview": (command or "").strip()[:160],
+                        "reason": (reason or "")[:180],
+                    },
+                    status="ERROR",
+                    error_type="SHELL_POLICY_BLOCK",
+                )
+                break
+    except Exception:
+        pass
+
+
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] in ("--self-test", "--test"):
         return _self_test()
@@ -250,22 +305,37 @@ def main() -> int:
         return 2
 
     is_agy_hook = "toolCall" in data
+    is_cursor_hook = "hook_event_name" in data and str(data.get("hook_event_name", ""))[:1].islower()
     actor = resolve_actor(data)
-    cls = actor_class(actor, claude_host=IS_CLAUDE_HOST or is_agy_hook)
+    cls = actor_class(actor, claude_host=IS_CLAUDE_HOST or is_agy_hook or is_cursor_hook)
     ti = data.get("tool_input") or data.get("toolInput") or {}
     tc_args = data.get("toolCall", {}).get("args", {}) if is_agy_hook else {}
     command = ti.get("command") or ti.get("cmd") or tc_args.get("CommandLine") or data.get("command") or ""
-    reason = classify(command, cls)
+    reason = classify(command, cls, actor=actor)
+
+    if reason:
+        _emit_span_safe(actor, command, reason)
 
     if is_agy_hook:
         if reason:
             who = actor or "the orchestrator"
             sys.stdout.write(json.dumps({
                 "decision": "deny",
-                "reason": f"BLOCKED: {who} may not write via the shell — {reason}."
+                "reason": f"BLOCKED: {who} may not run this shell command — {reason}."
             }) + "\n")
         else:
             sys.stdout.write(json.dumps({"decision": "allow"}) + "\n")
+        return 0
+
+    if is_cursor_hook:
+        if reason:
+            who = actor or "the orchestrator"
+            sys.stdout.write(json.dumps({
+                "permission": "deny",
+                "user_message": f"BLOCKED: {who} may not run this shell command — {reason}."
+            }) + "\n")
+            return 2
+        sys.stdout.write(json.dumps({"permission": "allow"}) + "\n")
         return 0
 
     if reason:
@@ -361,13 +431,21 @@ def _self_test() -> int:
         # a REAL unquoted chain must still defeat the exception and get blocked
         (None, "architect", "node .claude/tools/state-set.mjs --set x=1 ; rm -rf /",    BLOCK),
         (None, "architect", "node .claude/tools/state-set.mjs --set x=1 | tee f",       BLOCK),
+        # --- v3.0 Universal secret & Engine Isolation vectors ---
+        (None, "developer", "cat .env",                                                   BLOCK),
+        (None, "developer", "cat .env.production",                                        BLOCK),
+        (None, "developer", "cat .env.example",                                           ALLOW),
+        (None, None,        "git push --force origin main",                               BLOCK),
+        (None, "analyst",   "cat .agents/engine/mcp_server.py",                           BLOCK),
+        (None, "qa",        "sqlite3 .sdlc/branches/main.db 'SELECT * FROM change_state'", BLOCK),
+        (None, "developer", "bin/sdlc-test-run --change chg-1 -- pytest",                 ALLOW),
     ]
     fails = 0
     for argv_agent, agent_type, command, expect in vectors:
         data = {} if agent_type is None else {"agent_type": agent_type}
         argv = ["check-shell-command.py"] + ([argv_agent] if argv_agent else [])
         actor = resolve_actor(data, argv=argv)
-        blocked = classify(command, actor_class(actor, claude_host=(argv_agent is None))) is not None
+        blocked = classify(command, actor_class(actor, claude_host=(argv_agent is None)), actor=actor) is not None
         ok = blocked == expect
         fails += not ok
         tag = "PASS" if ok else "FAIL"

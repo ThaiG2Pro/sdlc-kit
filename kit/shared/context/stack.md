@@ -1,28 +1,16 @@
-# Tech Stack
+# {{PROJECT_TITLE}} — Verified Stack & Commands (<=80 lines)
 
-> Agents (architect/developer/qa) read this to generate code and tests that match the
-> project's actual stack. Auto-detectable from package.json / lockfiles / schema —
-> the `onboarder` agent fills most of this. Replace `<!-- TODO -->`.
+> Populate ONLY with live-verified commands (`bin/sdlc-forensics`) and non-inferable environment traps.
 
-## Runtime & Language
-- **Language**: <!-- TODO: e.g. TypeScript / PHP / Go / Python -->
-- **Runtime**: <!-- TODO: e.g. Node 20, PHP 8.2 -->
+## Verified Commands (`[VERIFIED_CMD]`)
+- **Install**: `<!-- TODO: verified install cmd -->`
+- **Test (module / failfast)**: `<!-- TODO: verified test cmd -->`
+- **Typecheck / Lint**: `<!-- TODO: verified lint/typecheck cmd -->`
+- **Build**: `<!-- TODO: verified build cmd -->`
 
-## Framework
-- **Web/App framework**: <!-- TODO: e.g. NestJS + Fastify / Laravel / Express -->
-- **Key libraries**: <!-- TODO: notable libs that shape patterns -->
+## Runtime & Lockfile Versions
+- **Runtime / Framework**: `<!-- TODO: exact versions from lockfile -->`
+- **Database / ORM**: `<!-- TODO: exact engine + migration tool -->`
 
-## Data
-- **Database**: <!-- TODO: e.g. MySQL 8 / Postgres / SQLite -->
-- **ORM / data layer**: <!-- TODO: e.g. Prisma / TypeORM / Eloquent -->
-- **Cache / queue**: <!-- TODO: e.g. Redis, BullMQ, SQS — or None -->
-
-## Testing
-- **Test framework**: <!-- TODO: e.g. Vitest / Jest / PHPUnit -->
-- **Coverage gate**: <!-- TODO: e.g. ≥ 80% lines/branches -->
-- **Integration test policy**: <!-- TODO: real DB vs mocks -->
-
-## Build / Tooling
-- **Package manager**: <!-- TODO: pnpm / npm / composer -->
-- **Lint / format**: <!-- TODO: ESLint+Prettier / Biome / phpcs -->
-- **CI**: <!-- TODO: GitLab CI / GitHub Actions -->
+## Environment Traps (Non-Inferable)
+- `<!-- TODO: e.g., requires local Postgres on port 5433 or specific env flag -->`

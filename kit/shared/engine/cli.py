@@ -37,7 +37,7 @@ def load_json_input(flags: Dict[str, Any]) -> Any:
 
 def output(data: Any, as_json: bool = True):
     if as_json:
-        print(json.dumps(data, indent=2, default=str))
+        print(json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False, default=str))
     else:
         print(data)
 
@@ -117,8 +117,13 @@ Domains:
   bug        Defect management (list, get, report, fix, retest)
   handoff    Inter-phase baton (create, get-latest, get-reading-order, get-risky-areas)
   intake     Intake tickets & UI (save-ticket, save-ui-screen, get-summary)
-  knowledge  Context indexing & FTS (index-file, search)
-  role       Inter-session memory (remember, recall)
+  knowledge  Context indexing & FTS (index-file, index-batch, search)
+  role       4-Layer role memory (remember, recall, digest, dream)
+  memory     Alias for 4-Layer memory (dream, digest, remember, recall)
+  proof      Deterministic test execution proofs (record, verify)
+  incident   Harness Problem Report Tool (report, list)
+  admission  SkillAlchemy 3-Bucket Evidence Gate (record, list)
+  evolve     Phase 6 Raw-Trace Evolution (analyze)
   bridge     Cross-spec contracts (export-service, query)
   sync       Git markdown export/import (export, import)
 
@@ -154,10 +159,14 @@ def main():
                 res = sm.change_init(
                     slug=flags.get("slug", "feature"),
                     work_type=flags.get("type") or flags.get("work_type", "feature"),
-                    rigor=flags.get("rigor", "full"),
-                    change_id=change_id
+                    ticket_id=flags.get("ticket_id") or flags.get("ticket"),
+                    rigor=flags.get("rigor", "lite"),
+                    change_id=change_id,
+                    model_tier=flags.get("model_tier", "frontier-lean"),
                 )
                 output(res)
+            elif action == "model-tier":
+                output(sm.change_set_model_tier(change_id, flags.get("model_tier") or flags.get("tier", "frontier-lean")))
             elif action == "get":
                 output(sm.change_get_state(change_id))
             elif action == "list":
@@ -213,9 +222,10 @@ def main():
                     output(sm.task_complete(
                         change_id,
                         task_id,
-                        flags.get("cmd", flags.get("test_cmd", "manual")),
+                        flags.get("cmd", flags.get("test_cmd", "")),
                         flags.get("out", flags.get("test_output", "")),
-                        exit_code
+                        exit_code,
+                        proof_id=flags.get("proof_id") or flags.get("proof"),
                     ))
             else:
                 from services import SDLCServices, SDLCServiceException
@@ -378,18 +388,59 @@ def main():
                 elif action in ("list-adrs", "adrs"):
                     output(srv.design_list_adrs(change_id, status=flags.get("status")))
                 elif action == "record-endpoint":
+                    def _parse_opt_json(val, fallback):
+                        if val is None:
+                            return fallback
+                        if isinstance(val, (dict, list)):
+                            return val
+                        try:
+                            return json.loads(val)
+                        except Exception:
+                            return fallback
+                    req_s = _parse_opt_json(flags.get("request_schema") or flags.get("req_schema"), {})
+                    res_s = _parse_opt_json(flags.get("response_schema") or flags.get("res_schema"), {})
+                    if flags.get("summary") and isinstance(res_s, dict) and "summary" not in res_s:
+                        res_s = dict(res_s, summary=flags.get("summary"))
+                    errs = _parse_opt_json(flags.get("error_codes") or flags.get("errors"), [])
                     output(srv.design_set_endpoint(
                         change_id=change_id,
                         method=flags.get("method", "GET"),
-                        path=flags.get("path", "/")
+                        path=flags.get("path", "/"),
+                        req_schema=req_s,
+                        res_schema=res_s,
+                        errors=errs,
                     ))
                 elif action in ("list-endpoints", "endpoints"):
                     output(srv.design_list_endpoints(change_id))
                 elif action == "record-schema":
+                    tname = flags.get("table") or flags.get("table_name") or flags.get("entity") or flags.get("model_name")
+                    if not tname:
+                        sys.stderr.write("ERROR: arch record-schema requires --table <name> (or --entity <name>).\n")
+                        sys.exit(1)
+                    raw_cols = flags.get("columns") if flags.get("columns") is not None else flags.get("schema", "[]")
+                    parsed_cols = json.loads(raw_cols) if isinstance(raw_cols, str) else raw_cols
+                    if isinstance(parsed_cols, dict):
+                        parsed_cols = [{"name": k, "type": str(v)} for k, v in parsed_cols.items()]
+                    raw_idx = flags.get("indexes", "[]")
+                    parsed_idx = json.loads(raw_idx) if isinstance(raw_idx, str) else raw_idx
                     output(srv.design_set_schema(
                         change_id=change_id,
-                        table_name=flags.get("table", flags.get("model_name", "entity")),
-                        columns=json.loads(flags.get("columns", "[]")) if isinstance(flags.get("columns"), str) else []
+                        table_name=tname,
+                        columns=parsed_cols if isinstance(parsed_cols, list) else [],
+                        indexes=parsed_idx if isinstance(parsed_idx, list) else [],
+                        notes=flags.get("notes") or flags.get("migration_notes"),
+                    ))
+                elif action == "record-bundle":
+                    bundle = load_json_input(flags) or {}
+                    output(srv.design_record_bundle(
+                        change_id=change_id or bundle.get("change_id"),
+                        adrs=bundle.get("adrs"),
+                        schemas=bundle.get("schemas"),
+                        endpoints=bundle.get("endpoints"),
+                        components=bundle.get("components"),
+                        tasks=bundle.get("tasks"),
+                        lock_sprint_contract=bundle.get("lock_sprint_contract", True),
+                        verification_commands=bundle.get("verification_commands"),
                     ))
                 elif action in ("list-schemas", "schemas"):
                     output(srv.design_list_schemas(change_id))
@@ -431,11 +482,13 @@ def main():
                         sys.exit(1)
                     output(srv.qa_record_tests_batch(change_id, batch_data))
                 elif action in ("report-bug", "report"):
+                    raw_cls = str(flags.get("classification", "LOGIC-BUG")).upper().strip()
+                    norm_cls = "LOGIC-BUG" if raw_cls == "LOGIC" else raw_cls
                     output(srv.qa_report_bug(
                         change_id=change_id,
                         bug_id=flags.get("bug_id") or flags.get("bug"),
                         severity=flags.get("severity", "MEDIUM"),
-                        classification=flags.get("classification", "LOGIC"),
+                        classification=norm_cls,
                         rca_phase=flags.get("rca_phase", "S4"),
                         title=flags.get("title", ""),
                         repro=flags.get("repro", flags.get("steps", ""))
@@ -474,14 +527,18 @@ def main():
                         change_id=change_id,
                         bug_id=flags.get("bug") or flags.get("bug_id"),
                         fix_commit_or_diff=flags.get("diff", flags.get("commit", "manual fix")),
-                        regression_test_name=flags.get("test", flags.get("regression_test", "test_regression"))
+                        regression_test_name=flags.get("test", flags.get("regression_test", "test_regression")),
+                        red_proof_id=flags.get("red_proof_id") or flags.get("red_proof"),
+                        green_proof_id=flags.get("green_proof_id") or flags.get("green_proof"),
                     ))
                 elif action in ("report", "add", "report-bug"):
+                    raw_cls = str(flags.get("classification", "LOGIC-BUG")).upper().strip()
+                    norm_cls = "LOGIC-BUG" if raw_cls == "LOGIC" else raw_cls
                     output(srv.qa_report_bug(
                         change_id=change_id,
                         bug_id=flags.get("bug_id") or flags.get("bug"),
                         severity=flags.get("severity", "MEDIUM"),
-                        classification=flags.get("classification", "LOGIC"),
+                        classification=norm_cls,
                         rca_phase=flags.get("rca_phase", "S4"),
                         title=flags.get("title", ""),
                         repro=flags.get("repro", flags.get("steps", ""))
@@ -505,21 +562,56 @@ def main():
 
             elif domain == "intake":
                 if action == "save-ticket":
+                    tid = flags.get("ticket_id") or flags.get("ticket")
+                    cid = change_id
+                    if not cid and flags.get("slug"):
+                        from state_machine import SDLCStateMachine
+                        sm = SDLCStateMachine(conn)
+                        cand_id = f"chg-{tid}-{flags['slug']}" if tid else f"chg-{flags['slug']}"
+                        try:
+                            sm.change_get_state(cand_id)
+                            cid = cand_id
+                        except Exception:
+                            cid = sm.change_init(slug=flags["slug"], ticket_id=tid, change_id=cand_id)["change_id"]
+                    if not cid or not tid:
+                        sys.stderr.write("ERROR: intake save-ticket requires --ticket-id <id> and --change <id> (or --slug <slug>).\n")
+                        sys.exit(1)
                     output(srv.intake_save_raw_ticket(
-                        ticket_id=flags.get("ticket_id"),
-                        source_channel=flags.get("source", "cli"),
-                        raw_payload_json=flags.get("payload", "{}"),
-                        summary=flags.get("subject", flags.get("summary", ""))
+                        change_id=cid,
+                        ticket_id=tid,
+                        title=flags.get("title") or flags.get("subject") or flags.get("summary", tid),
+                        description=flags.get("description") or flags.get("payload", ""),
+                        raw_status=flags.get("status"),
+                        assignee=flags.get("assignee"),
+                        figma_url=flags.get("figma_url") or flags.get("figma"),
                     ))
                 elif action == "save-ui-screen":
+                    cid = change_id
+                    if not cid and flags.get("ticket_id"):
+                        cur = conn.cursor()
+                        cur.execute("SELECT change_id FROM intake_packages WHERE ticket_id = ? LIMIT 1;", (flags["ticket_id"],))
+                        row = cur.fetchone()
+                        if row:
+                            cid = row["change_id"]
+                    if not cid:
+                        sys.stderr.write("ERROR: intake save-ui-screen requires --change <id> (or an existing --ticket-id).\n")
+                        sys.exit(1)
+                    sname = flags.get("screen_name") or flags.get("screen") or "Screen"
+                    sid = flags.get("screen_id") or f"SCR-{sname.upper().replace(' ', '-')}"
                     output(srv.intake_save_ui_screen(
-                        change_id=change_id,
-                        screen_id=flags.get("screen_id", flags.get("screen_name")),
-                        screen_name=flags.get("screen_name", ""),
-                        route=flags.get("route", "")
+                        change_id=cid,
+                        screen_id=sid,
+                        screen_name=sname,
+                        purpose=flags.get("purpose", "UI Screen"),
+                        route=flags.get("route"),
+                        figma_image_path=flags.get("image_path") or flags.get("figma_image_path"),
+                        layout_spec=flags.get("layout_spec") or flags.get("layout", "Standard layout"),
+                        components_json=flags.get("components", "[]"),
+                        data_fields_json=flags.get("fields", "[]"),
+                        figma_url=flags.get("figma_url") or flags.get("figma"),
                     ))
                 elif action == "get-summary":
-                    output(srv.intake_get_summary(flags.get("ticket_id") or change_id))
+                    output(srv.intake_get_summary(change_id or flags.get("ticket_id")))
                 else:
                     sys.stderr.write(f"Unknown intake action: {action}\n")
                     sys.exit(1)
@@ -531,28 +623,171 @@ def main():
                     target = flags.get("dir") or flags.get("files") or flags.get("file") or flags.get("path")
                     output(srv.knowledge_index_batch(target or "./context", flags.get("doc_type", "context")))
                 elif action == "search":
-                    output(srv.knowledge_search(flags.get("query", "")))
+                    output(srv.knowledge_search(flags.get("query", ""), topic=flags.get("topic")))
                 else:
                     sys.stderr.write(f"Unknown knowledge action: {action}\n")
                     sys.exit(1)
 
-            elif domain == "role":
+            elif domain in ("role", "memory"):
                 if action == "remember":
+                    role_arg = flags.get("role")
+                    if not role_arg:
+                        sys.stderr.write(
+                            "ERROR: role remember requires --role <analyst|architect|developer|qa|intake|onboarder> and --lesson \"...\".\n"
+                        )
+                        sys.exit(1)
                     output(srv.memory_writeback(
-                        role=flags.get("role", "general"),
+                        role=role_arg,
                         change_id=change_id or "GLOBAL",
-                        domain_tag=flags.get("topic", "general"),
+                        domain_tag=flags.get("topic") or flags.get("domain_tag", "general"),
                         lesson=flags.get("lesson", flags.get("memory_val", "")),
-                        pattern=flags.get("pattern")
+                        pattern=flags.get("pattern"),
+                        evidence_trace_id=flags.get("trace_id"),
                     ))
                 elif action == "recall":
                     output(srv.memory_search(
-                        role=flags.get("role", "general"),
+                        role=flags.get("role", "developer"),
                         domain_tag=flags.get("topic"),
                         query=flags.get("query")
                     ))
+                elif action == "digest":
+                    output({"digest": srv.memory_get_injected_digest(flags.get("role", "developer"), limit=int(flags.get("limit", 5)))})
+                elif action in ("dream-prep", "dream"):
+                    output(srv.memory_dream_prepare(repo_root=flags.get("repo") or flags.get("dir")))
+                elif action == "wiki-put":
+                    md_text = flags.get("markdown") or ""
+                    md_file = flags.get("markdown_file") or flags.get("file")
+                    if md_file and os.path.isfile(md_file):
+                        with open(md_file, "r", encoding="utf-8") as fh:
+                            md_text = fh.read()
+                    raw_ids = flags.get("note_ids") or flags.get("notes") or ""
+                    note_ids = [int(x.strip()) for x in str(raw_ids).split(",") if x.strip().isdigit()]
+                    output(srv.memory_wiki_put(
+                        role=flags.get("role", ""),
+                        domain_tag=flags.get("topic") or flags.get("domain_tag", "general"),
+                        consolidated_markdown=md_text,
+                        source_note_ids=note_ids,
+                        title=flags.get("title"),
+                        occurrence_count=int(flags["occurrence_count"]) if flags.get("occurrence_count") else None,
+                    ))
                 else:
-                    sys.stderr.write(f"Unknown role action: {action}\n")
+                    sys.stderr.write(f"Unknown {domain} action: {action}\n")
+                    sys.exit(1)
+
+            elif domain == "proof":
+                from state_machine import SDLCStateMachine
+                sm = SDLCStateMachine(conn)
+                if action == "record":
+                    output(sm.record_test_proof(
+                        change_id=change_id,
+                        command=flags.get("cmd") or flags.get("command", ""),
+                        exit_code=int(flags.get("exit", flags.get("exit_code", 0))),
+                        tests_passed=int(flags.get("passed", 0)),
+                        tests_failed=int(flags.get("failed", 0)),
+                        duration_ms=int(flags.get("duration_ms", 0)),
+                        log_path=flags.get("log_path"),
+                        diff_hash=flags.get("diff_hash"),
+                        proof_kind=flags.get("kind", "STANDARD"),
+                        task_id=flags.get("task") or flags.get("task_id"),
+                        bug_id=flags.get("bug") or flags.get("bug_id"),
+                    ))
+                elif action == "verify":
+                    output(sm.verify_test_proof(
+                        change_id=change_id,
+                        proof_id=flags.get("proof_id") or flags.get("proof", ""),
+                        expected_kind=flags.get("kind"),
+                    ))
+                else:
+                    sys.stderr.write(f"Unknown proof action: {action}\n")
+                    sys.exit(1)
+
+            elif domain == "incident":
+                from state_machine import SDLCStateMachine
+                sm = SDLCStateMachine(conn)
+                if action == "report":
+                    output(sm.report_harness_problem(
+                        actor_role=flags.get("role", "orchestrator"),
+                        category=flags.get("category", "ENV_BROKEN"),
+                        detail=flags.get("detail") or flags.get("reason", ""),
+                        change_id=change_id,
+                        phase=flags.get("phase"),
+                    ))
+                elif action == "list":
+                    output(sm.list_harness_incidents(change_id=change_id, status=flags.get("status")))
+                else:
+                    sys.stderr.write(f"Unknown incident action: {action}\n")
+                    sys.exit(1)
+
+            elif domain == "admission":
+                if action == "record":
+                    output(srv.admission_record_rule(
+                        rule_id=flags.get("rule_id") or flags.get("id", ""),
+                        target_artifact=flags.get("target", "AGENTS.md"),
+                        admission_bucket=flags.get("bucket", "GENERAL_RULE"),
+                        provenance_type=flags.get("provenance_type", "LIVE_CMD_PROBE"),
+                        provenance_ref=flags.get("provenance_ref", ""),
+                        non_inferable_reason=flags.get("reason", ""),
+                        rule_summary=flags.get("summary", ""),
+                    ))
+                elif action == "list":
+                    output(srv.admission_list_rules(bucket=flags.get("bucket")))
+                else:
+                    sys.stderr.write(f"Unknown admission action: {action}\n")
+                    sys.exit(1)
+
+            elif domain == "retro":
+                if action == "status":
+                    res = srv.retro_status(repo_root=flags.get("repo") or flags.get("dir"))
+                    if flags.get("json"):
+                        output(res)
+                    else:
+                        gs = res["global_summary"]
+                        print("=== SDLC Loop-2 Retro Status (User Trigger Dashboard) ===")
+                        print(
+                            f"Traces: {gs['trace_files']} files ({gs['total_spans']} spans, "
+                            f"{gs['total_error_spans']} errors, {gs['total_hook_denies']} hook denies) | "
+                            f"Open Incidents: {gs['open_incidents']} | "
+                            f"Active Notes: {gs['active_memory_notes']} | Wiki Topics: {gs['wiki_topics']}"
+                        )
+                        if res["changes"]:
+                            print("\nPer-Change Friction:")
+                            for c in res["changes"][:15]:
+                                print(
+                                    f"  - {c['change_id']} [{c['phase']}/{c['status']}]: "
+                                    f"errors={c['error_spans']} denies={c['hook_denies']} "
+                                    f"bugs={c['qa_bugs']} hollows={c['hollow_tests']} "
+                                    f"inc={c['incidents']} notes={c['active_notes']} "
+                                    f"-> {c['recommended_trigger']}"
+                                )
+                        else:
+                            print("\nNo active changes or traces recorded yet.")
+                        if res["next_commands"]:
+                            print("\nSuggested Next Commands (User-Triggered):")
+                            for cmd in res["next_commands"]:
+                                print(f"  * {cmd}")
+                else:
+                    sys.stderr.write(f"Unknown retro action: {action}\n")
+                    sys.exit(1)
+
+            elif domain == "evolve":
+                if action in ("prepare", "analyze"):
+                    output(srv.evolve_prepare_evidence(
+                        change_id=change_id,
+                        first_person_feedback=flags.get("feedback"),
+                        write_packet=not bool(flags.get("no_write", False)),
+                    ))
+                elif action == "validate":
+                    prop_text = flags.get("text") or ""
+                    prop_file = flags.get("file")
+                    if prop_file and os.path.isfile(prop_file):
+                        with open(prop_file, "r", encoding="utf-8") as fh:
+                            prop_text = fh.read()
+                    res = srv.evolve_validate_proposal(prop_text, change_id=change_id)
+                    output(res)
+                    if not res["generalization_gate"]["passed"]:
+                        sys.exit(1)
+                else:
+                    sys.stderr.write(f"Unknown evolve action: {action}\n")
                     sys.exit(1)
 
             elif domain == "bridge":

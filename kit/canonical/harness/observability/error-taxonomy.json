@@ -1,0 +1,42 @@
+{
+  "$note": "SkillACE Adaptive Error Taxonomy (arXiv:2611.37670) — 1 error family maps to 1 owner component.",
+  "version": "3.0",
+  "families": {
+    "E1_STALE_CONTEXT_CMD": {
+      "lane": "Guidance",
+      "owner": "context/stack.md",
+      "detector": "bin/sdlc-doc-garden",
+      "description": "Build/test/lint command documented in context/stack.md fails or drifted from manifests."
+    },
+    "E2_HOOK_FRICTION": {
+      "lane": "Structural",
+      "owner": "kit/shared/agents/scripts/check-shell-command.py",
+      "detector": "otel:hook.decision==deny",
+      "description": "Repeated hook denials or false positives during legitimate workflow steps."
+    },
+    "E3_GATE_INVARIANT_RETRY": {
+      "lane": "Structural",
+      "owner": "kit/shared/engine/state_machine.py",
+      "detector": "otel:GATE_BLOCKED",
+      "description": "Repeated gate_inspect failures due to missing proofs, unmapped ACs, or unclear tags."
+    },
+    "E4_VERIFICATION_ESCAPE": {
+      "lane": "Structural",
+      "owner": "kit/shared/skills/qa-verify/scripts/check_test_legality.py",
+      "detector": "sqlite:qa_hollow_tests",
+      "description": "Hollow tests or bugs escaping S4 verification into S5 QA."
+    },
+    "E5_SPEC_DESIGN_AMBIGUITY": {
+      "lane": "Guidance",
+      "owner": "kit/shared/skills/spec-craft/SKILL.md",
+      "detector": "sqlite:dev_deviations+qa_bugs(S2,S3)",
+      "description": "Ambiguous business rules or missing failure-mode sketch surfacing mid-build."
+    },
+    "E6_RUNTIME_ENVIRONMENT": {
+      "lane": "Structural",
+      "owner": "bin/sdlc-doctor",
+      "detector": "sqlite:harness_incidents",
+      "description": "Broken local runtime, missing tool binary, or unattended loop-limit circuit breaker."
+    }
+  }
+}
