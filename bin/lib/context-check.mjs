@@ -97,16 +97,29 @@ if (clean('glossary.md')) {
 }
 
 if (clean('conventions.md')) {
-  const status = sectionBody(src['conventions.md'], /^##\s+HTTP Status Policy/i);
+  const conv = src['conventions.md'];
+  const status = sectionBody(conv, /^##\s+HTTP Status Policy/i);
   const STATUS_RE = /\b(2xx|4xx|5xx|[245]\d\d|status\s*code|always\s*200)\b/i;
-  if (status === null)
-    semantic.push({ file: 'conventions.md', msg: 'no "## HTTP Status Policy" section found' });
-  else if (!STATUS_RE.test(status))
-    semantic.push({ file: 'conventions.md', msg: 'HTTP Status Policy states no concrete status semantics (4xx/5xx/200/status code)' });
+  const NON_HTTP_RE = /\b(n\/a|not\s+applicable|no\s+http|non-http|cli[\s-]only|library[\s-]only|no\s+web\s+api)\b/i;
+  const exitPolicy = sectionBody(conv, /^##\s+(?:Exit Code|Error(?:\s*&\s*Exit Code)?)\s+Policy/i);
 
-  const resp = sectionBody(src['conventions.md'], /^##\s+API Response Format/i);
-  if (resp !== null && !/error/i.test(resp))
-    semantic.push({ file: 'conventions.md', msg: 'API Response Format does not describe the error shape' });
+  if (status === null) {
+    if (exitPolicy === null && !NON_HTTP_RE.test(conv)) {
+      semantic.push({
+        file: 'conventions.md',
+        msg: 'no "## HTTP Status Policy" section found (add it, or "## Exit Code Policy" / "N/A — no HTTP layer" for non-HTTP projects)',
+      });
+    }
+  } else if (!STATUS_RE.test(status) && !NON_HTTP_RE.test(status)) {
+    semantic.push({
+      file: 'conventions.md',
+      msg: 'HTTP Status Policy states no concrete status semantics (4xx/5xx/200/status code, or "N/A — no HTTP layer")',
+    });
+  }
+
+  const resp = sectionBody(conv, /^##\s+API Response Format/i);
+  if (resp !== null && !/error/i.test(resp) && !NON_HTTP_RE.test(resp))
+    semantic.push({ file: 'conventions.md', msg: 'API Response Format does not describe the error shape (or "N/A — no HTTP layer")' });
 }
 
 if (clean('stack.md')) {

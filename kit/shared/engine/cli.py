@@ -52,11 +52,17 @@ def get_db(db_path: Optional[str] = None):
     return get_connection(target)
 
 
+_BOOL_FLAGS = frozenset({
+    "help", "checkpoint", "no_write", "strict_ledger",
+    "quiet", "verbose", "dry_run", "quick", "force", "failfast", "all",
+})
+
+
 def parse_args(argv: list) -> Tuple[Optional[str], Optional[str], Dict[str, Any]]:
     """
     Sub-millisecond argument parser.
-    Extracts domain, action, and --flags with support for both --flag and --key value
-    regardless of whether flags appear before or after positional args.
+    Supports --flag, --key value, --key=value, and values that begin with '-' or '--'
+    (e.g. --reason "--session-id errors..." or --description "- Bullet 1").
     """
     if len(argv) < 2 or (len(argv) == 2 and argv[1] in ("-h", "--help", "help")):
         return None, None, {}
@@ -72,21 +78,48 @@ def parse_args(argv: list) -> Tuple[Optional[str], Optional[str], Dict[str, Any]
             flags["help"] = True
             i += 1
         elif arg.startswith("--"):
-            key = arg[2:].replace("-", "_")
-            if i + 1 < len(argv) and not argv[i + 1].startswith("-"):
-                flags[key] = argv[i + 1]
-                i += 2
-            else:
+            body = arg[2:]
+            if "=" in body:
+                raw_k, val = body.split("=", 1)
+                flags[raw_k.replace("-", "_")] = val
+                i += 1
+                continue
+            key = body.replace("-", "_")
+            if key in _BOOL_FLAGS:
                 flags[key] = True
                 i += 1
-        elif arg.startswith("-"):
-            key = arg[1:].replace("-", "_")
-            if i + 1 < len(argv) and not argv[i + 1].startswith("-"):
-                flags[key] = argv[i + 1]
-                i += 2
+            elif key == "json":
+                if i + 1 < len(argv) and argv[i + 1].lstrip().startswith(("{", "[")):
+                    flags["json"] = argv[i + 1]
+                    i += 2
+                else:
+                    flags["json"] = True
+                    i += 1
             else:
+                if i + 1 < len(argv) and argv[i + 1] not in ("-h", "--help"):
+                    flags[key] = argv[i + 1]
+                    i += 2
+                else:
+                    flags[key] = ""
+                    i += 1
+        elif arg.startswith("-") and len(arg) > 1:
+            body = arg[1:]
+            if "=" in body:
+                raw_k, val = body.split("=", 1)
+                flags[raw_k.replace("-", "_")] = val
+                i += 1
+                continue
+            key = body.replace("-", "_")
+            if key in _BOOL_FLAGS:
                 flags[key] = True
                 i += 1
+            else:
+                if i + 1 < len(argv) and argv[i + 1] not in ("-h", "--help"):
+                    flags[key] = argv[i + 1]
+                    i += 2
+                else:
+                    flags[key] = ""
+                    i += 1
         else:
             if domain is None:
                 domain = arg
@@ -98,6 +131,86 @@ def parse_args(argv: list) -> Tuple[Optional[str], Optional[str], Dict[str, Any]
         return None, None, {}
 
     return domain, action, flags
+
+
+DOMAIN_HELP: Dict[str, str] = {
+    "admission": """Usage: bin/sdlc-ctx admission <record|list> [options]
+
+Actions:
+  record  Record a SkillAlchemy 3-Bucket Admission Gate decision
+    Required:
+      --rule-id <id>          Unique rule ID (alias: --rule, --id)
+      --provenance-ref <ref>  Evidence reference, e.g. 'live_probe:exit_0' or 'git:a1b2c3' (alias: --provenance)
+      --reason <text>         Why the model cannot infer this rule from live code (alias: --why)
+    Optional:
+      --target <artifact>     Target file (default: AGENTS.md, e.g. context/stack.md)
+      --bucket <enum>         GENERAL_RULE | SCOPED_REFERENCE | EXCLUDED (default: GENERAL_RULE)
+      --provenance-type <e>   LIVE_CMD_PROBE | GIT_HOTSPOT | TRANSCRIPT_2X | VERSION_DOC | OWNER_CONFIRMED (default: LIVE_CMD_PROBE)
+      --summary <text>        Short rule summary
+
+  list    List recorded admission rules
+    Optional:
+      --bucket <enum>         Filter by GENERAL_RULE | SCOPED_REFERENCE | EXCLUDED
+
+Example:
+  bin/sdlc-ctx admission record --rule-id R-CMD-001 --target context/stack.md --bucket SCOPED_REFERENCE --provenance-type LIVE_CMD_PROBE --provenance-ref "live_probe:exit_0" --reason "Custom test wrapper flags cannot be inferred from package.json" --summary "Use npm test"
+""",
+    "intake": """Usage: bin/sdlc-ctx intake <save-ticket|save-ui-screen|get-summary> [options]
+
+Actions:
+  save-ticket     Persist normalized external ticket metadata
+    Required:
+      --ticket-id <id>        External ticket ID (alias: --ticket)
+      --slug <slug>           Change slug (or pass existing --change <id>)
+    Optional:
+      --subject <text>        Ticket title (alias: --title, --summary)
+      --description <text>    Sanitized description (alias: --payload)
+      --status <status>       Raw ticket status
+      --assignee <name>       Ticket assignee
+      --figma-url <url>       Figma link (alias: --figma)
+
+  save-ui-screen  Persist Figma/UI screen specification
+    Required:
+      --change <id>           Target Change ID (or existing --ticket-id <id>)
+    Optional:
+      --screen-name <name>    Screen name (alias: --screen)
+      --screen-id <id>        Screen ID (default: SCR-<SCREEN-NAME>)
+      --purpose <text>        Screen purpose
+      --route <path>          App route / URL
+      --layout <text>         Layout description (alias: --layout-spec)
+      --components <json>     JSON array of UI components
+      --fields <json>         JSON array of data fields
+      --figma-url <url>       Figma URL (alias: --figma)
+      --image-path <path>     Local screenshot path (alias: --figma-image-path)
+
+  get-summary     Fetch intake package + UI screens
+    --change <id> | --ticket-id <id>
+""",
+    "knowledge": """Usage: bin/sdlc-ctx knowledge <index-file|index-batch|search> [options]
+
+Actions:
+  index-file   Index a single markdown file (--file <path> [--doc-type context])
+  index-batch  Index all markdown files in a directory (--dir <dir> [--doc-type context])
+  search       Full-text search indexed knowledge (--query <text> [--topic <topic>])
+""",
+    "change": """Usage: bin/sdlc-ctx change <init|get|list|status|transition|scope|model-tier> [options]
+  init:       --slug <slug> [--type feature|cr|bugfix|hotfix|rebuild|spike|tech-debt] [--rigor lite|standard|full] [--ticket-id <id>] [--model-tier frontier-lean|balanced|max-quality]
+  get|status: --change <id>
+  transition: --change <id> --phase <phase>
+  scope:      --change <id> --scope <lite|standard|full>
+  model-tier: --change <id> --model-tier <frontier-lean|balanced|max-quality>
+""",
+    "retro": """Usage: bin/sdlc-ctx retro <status> [--repo <dir>] [--json]
+""",
+}
+
+
+def show_domain_help(domain: str, action: Optional[str] = None):
+    if domain in DOMAIN_HELP:
+        print(DOMAIN_HELP[domain].rstrip())
+    else:
+        print(f"No dedicated help for domain '{domain}'. Showing global CLI reference:\n")
+        show_help()
 
 
 def show_help():
@@ -140,8 +253,18 @@ Options:
 def main():
     domain, action, flags = parse_args(sys.argv)
 
+    if flags.get("help"):
+        if domain:
+            show_domain_help(domain, action)
+        else:
+            show_help()
+        sys.exit(0)
+
     if not domain or not action:
-        show_help()
+        if domain:
+            show_domain_help(domain, None)
+        else:
+            show_help()
         sys.exit(0 if (len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help")) else 1)
 
     change_id = flags.get("change") or flags.get("change_id")
@@ -721,12 +844,12 @@ def main():
             elif domain == "admission":
                 if action == "record":
                     output(srv.admission_record_rule(
-                        rule_id=flags.get("rule_id") or flags.get("id", ""),
+                        rule_id=flags.get("rule_id") or flags.get("rule") or flags.get("id", ""),
                         target_artifact=flags.get("target", "AGENTS.md"),
                         admission_bucket=flags.get("bucket", "GENERAL_RULE"),
                         provenance_type=flags.get("provenance_type", "LIVE_CMD_PROBE"),
-                        provenance_ref=flags.get("provenance_ref", ""),
-                        non_inferable_reason=flags.get("reason", ""),
+                        provenance_ref=flags.get("provenance_ref") or flags.get("provenance", ""),
+                        non_inferable_reason=flags.get("reason") or flags.get("why") or flags.get("why_not_inferable", ""),
                         rule_summary=flags.get("summary", ""),
                     ))
                 elif action == "list":

@@ -139,7 +139,7 @@
         "",
         "## 3-Stage SkillAlchemy Procedure",
         "1. **Stage 1 (Local Forensics)**: Run `bin/sdlc-forensics --repo .` to probe live build/test/lint commands (`[VERIFIED_CMD]`), git fix hotspots, and workspace-only transcript signals (`>=2` time slices). If a stack preset matches (`fastapi`, `laravel`, `nestjs`, `nextjs`), run `node {{PLATFORM_DIR}}/tools/apply-stack.mjs <stack>`.",
-        "2. **Stage 2 (3-Bucket Admission Gate)**: Every line written to `context/*.md` must pass: *'If removed, will the model fail or be unable to infer it from live code?'* Record admitted rules via `bin/sdlc-ctx admission record`.",
+        "2. **Stage 2 (3-Bucket Admission Gate)**: Every line written to `context/*.md` must pass: *'If removed, will the model fail or be unable to infer it from live code?'* Record admitted rules via `bin/sdlc-ctx admission record --rule-id <id> --target <file> --bucket GENERAL_RULE|SCOPED_REFERENCE|EXCLUDED --provenance-type LIVE_CMD_PROBE|GIT_HOTSPOT|TRANSCRIPT_2X|VERSION_DOC|OWNER_CONFIRMED --provenance-ref \"<evidence>\" --reason \"<why non-inferable>\" --summary \"<summary>\"` (run `bin/sdlc-ctx admission --help` for full syntax).",
         "3. **Stage 3 (Lean Compile <=80 lines/file)**: Write concise `context/{project,stack,conventions,architecture,glossary,legacy-ref}.md`, verify with `node {{PLATFORM_DIR}}/tools/context-check.mjs` + `bin/sdlc-doc-garden`, and index via `bin/sdlc-ctx knowledge index-batch --dir context`."
       ]
     },
@@ -159,7 +159,7 @@
         "## Procedure",
         "1. Run `bin/sdlc-doc-garden` and `bin/sdlc-forensics --repo . --quick` to detect drifted commands or deleted paths.",
         "2. Present a compact Drift Table (`File:Field | Current | Live Evidence | Action`). If clean, stop.",
-        "3. Apply minimal edits (keep each file <=80 lines), re-verify `context-check.mjs`, and re-index via `bin/sdlc-ctx knowledge index-batch --dir context`."
+        "3. Apply minimal edits (keep each file <=80 lines), re-verify via `node {{PLATFORM_DIR}}/tools/context-check.mjs`, and re-index via `bin/sdlc-ctx knowledge index-batch --dir context`."
       ]
     },
     {
@@ -178,7 +178,7 @@
         "## Procedure",
         "1. Fetch ticket metadata, description, comments, and Figma screens; write `intake.md` + `ui/<screen>.md`.",
         "2. Run security scan for indirect prompt injection: `bin/sdlc-skillscan --scan-intake docs/extra-docs/<ticket_id>-<slug>/`.",
-        "3. Persist in SQLite: `bin/sdlc-ctx intake save-ticket --ticket-id \"<id>\" --slug \"<slug>\" --subject \"...\" --description \"...\"`."
+        "3. Persist in SQLite: `bin/sdlc-ctx intake save-ticket --ticket-id \"<id>\" --slug \"<slug>\" --subject \"...\" --description \"...\"` and for each UI screen: `bin/sdlc-ctx intake save-ui-screen --ticket-id \"<id>\" --screen-name \"<name>\" --purpose \"...\" --route \"...\" --layout \"...\"` (run `bin/sdlc-ctx intake --help` for full syntax)."
       ]
     }
   ]

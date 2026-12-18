@@ -274,9 +274,13 @@ class SDLCServices:
 
     def intake_get_summary(self, change_id: str) -> Dict[str, Any]:
         cursor = self.conn.cursor()
-        cursor.execute("SELECT * FROM intake_packages WHERE change_id = ?;", (change_id,))
+        cursor.execute(
+            "SELECT * FROM intake_packages WHERE change_id = ? OR ticket_id = ? LIMIT 1;",
+            (change_id, change_id),
+        )
         pkg = cursor.fetchone()
-        cursor.execute("SELECT screen_id, screen_name, route FROM intake_ui_screens WHERE change_id = ?;", (change_id,))
+        resolved_cid = pkg["change_id"] if pkg else change_id
+        cursor.execute("SELECT screen_id, screen_name, route FROM intake_ui_screens WHERE change_id = ?;", (resolved_cid,))
         screens = [dict(r) for r in cursor.fetchall()]
         return {
             "ticket": dict(pkg) if pkg else None,
@@ -1620,20 +1624,37 @@ class SDLCServices:
         rule_summary: str,
     ) -> Dict[str, Any]:
         """Record an audited rule decision through the SkillAlchemy 3-Bucket Admission Gate."""
+        def _as_str(v: Any) -> str:
+            return v if isinstance(v, str) else ("" if (v is None or isinstance(v, bool)) else str(v))
+
+        rule_id = _as_str(rule_id).strip()
+        target_artifact = _as_str(target_artifact).strip() or "AGENTS.md"
+        admission_bucket = _as_str(admission_bucket).strip()
+        provenance_type = _as_str(provenance_type).strip()
+        provenance_ref = _as_str(provenance_ref).strip()
+        non_inferable_reason = _as_str(non_inferable_reason).strip()
+        rule_summary = _as_str(rule_summary).strip()
+
         valid_buckets = ("GENERAL_RULE", "SCOPED_REFERENCE", "EXCLUDED")
         valid_prov = ("LIVE_CMD_PROBE", "GIT_HOTSPOT", "TRANSCRIPT_2X", "VERSION_DOC", "OWNER_CONFIRMED")
+        if not rule_id:
+            raise SDLCServiceException("Admission Gate blocked: non-empty rule_id is required (pass --rule-id <id>).")
         if admission_bucket not in valid_buckets:
-            raise SDLCServiceException(f"Invalid admission_bucket '{admission_bucket}'. Expected {valid_buckets}")
+            raise SDLCServiceException(
+                f"Invalid admission_bucket '{admission_bucket}' (--bucket). Expected {valid_buckets}"
+            )
         if provenance_type not in valid_prov:
-            raise SDLCServiceException(f"Invalid provenance_type '{provenance_type}'. Expected {valid_prov}")
+            raise SDLCServiceException(
+                f"Invalid provenance_type '{provenance_type}' (--provenance-type). Expected {valid_prov}"
+            )
         if admission_bucket in ("GENERAL_RULE", "SCOPED_REFERENCE"):
-            if not (provenance_ref and provenance_ref.strip()):
+            if not provenance_ref:
                 raise SDLCServiceException(
-                    f"Admission Gate blocked '{rule_id}': {admission_bucket} requires a non-empty provenance_ref."
+                    f"Admission Gate blocked '{rule_id}': {admission_bucket} requires a non-empty provenance_ref (pass --provenance-ref \"<evidence>\")."
                 )
-            if not (non_inferable_reason and non_inferable_reason.strip()):
+            if not non_inferable_reason:
                 raise SDLCServiceException(
-                    f"Admission Gate blocked '{rule_id}': must explain why the model cannot infer this from code."
+                    f"Admission Gate blocked '{rule_id}': must explain why the model cannot infer this from code (pass --reason \"<why>\")."
                 )
 
         self.conn.execute("""
@@ -1650,7 +1671,7 @@ class SDLCServices:
                 rule_summary = excluded.rule_summary;
         """, (
             rule_id, target_artifact, admission_bucket, provenance_type,
-            provenance_ref.strip(), non_inferable_reason.strip(), rule_summary.strip()
+            provenance_ref, non_inferable_reason, rule_summary
         ))
         self.conn.commit()
         return {"admission_bucket": admission_bucket, "rule_id": rule_id, "status": "ADMITTED"}

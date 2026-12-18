@@ -140,15 +140,20 @@ def main() -> int:
     for i, a in enumerate(args):
         if a == "--repo" and i + 1 < len(args):
             repo_root = os.path.abspath(args[i + 1])
+    quick = "--quick" in args
     if "--dry-run" in args:
-        print(json.dumps({"dry_run": True, "repo_root": repo_root}, sort_keys=True))
+        print(json.dumps({"dry_run": True, "quick": quick, "repo_root": repo_root}, sort_keys=True))
         return 0
 
     report = {
+        "quick": quick,
         "repo_root": repo_root,
         "verified_commands": probe_live_commands(repo_root),
-        "git_fix_hotspots": mine_git_hotspots(repo_root),
-        "workspace_trace_signals": mine_workspace_traces(repo_root),
+        "git_fix_hotspots": mine_git_hotspots(repo_root, limit=20 if quick else 80),
+        "workspace_trace_signals": (
+            {"candidate_rules": [], "singleton_noise_dropped": 0, "traces_scanned": 0, "skipped": "quick_mode"}
+            if quick else mine_workspace_traces(repo_root)
+        ),
     }
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0
