@@ -7,14 +7,19 @@ Step-by-step guide to installing, onboarding, running S1→S6 pipelines, verifyi
 ## 1. Install Into Any Project
 
 ```bash
-# All 5 platforms (Antigravity, Claude Code, OpenAI Codex, Cursor, Kiro)
-node /path/to/sdlc-kit/bin/init.mjs /path/to/my-project --target all --title "My App" --yes
+cd /path/to/my-project
 
-# Or pick specific targets
-node /path/to/sdlc-kit/bin/init.mjs . --target agy,claude,cursor --force --yes
+# Single target (agy | claude | codex | cursor | kiro)
+npx github:ThaiG2Pro/sdlc-kit --target agy --yes
+
+# All 5 platforms (Antigravity, Claude Code, OpenAI Codex, Cursor, Kiro)
+npx github:ThaiG2Pro/sdlc-kit --target all --title "My App" --yes
+
+# Upgrade an existing install
+npx github:ThaiG2Pro/sdlc-kit --target agy,claude,cursor --force --yes
 
 # Dry-run preview before upgrading
-node /path/to/sdlc-kit/bin/init.mjs . --target all --check
+npx github:ThaiG2Pro/sdlc-kit --target all --check
 ```
 
 `init.mjs` scaffolds:

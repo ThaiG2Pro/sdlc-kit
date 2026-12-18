@@ -4,6 +4,7 @@
   "description": "Scientific multi-target SDLC Agent Harness for Antigravity (agy), Claude Code, OpenAI Codex, Cursor, and Kiro — Canonical IR, 8 chunky MCP tools, fail-closed hooks, HMAC test proofs, OTel traces, SkillScan, and Unhobbling audit.",
   "type": "module",
   "bin": {
+    "kiro-sdlc-kit": "bin/init.mjs",
     "kiro-sdlc-init": "bin/init.mjs",
     "sdlc-init": "bin/init.mjs"
   },

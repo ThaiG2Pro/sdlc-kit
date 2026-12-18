@@ -71,19 +71,47 @@ flowchart TB
 
 ---
 
-## Quickstart
+## Quickstart (3 Steps)
+
+**Prerequisites**: **Node >= 18** + **Python 3** (zero npm/pip dependencies). Works natively on **macOS / Linux**, and on **Windows** via **WSL** (recommended) or **Git Bash**.
+
+### 1. Install into your project (no `git clone` needed)
 
 ```bash
 cd /path/to/my-project
 
-# Install for all 5 platforms (or pick: agy | claude | codex | cursor | kiro)
-node /path/to/sdlc-kit/bin/init.mjs . --target all --title "My App" --yes
+# Install for your IDE (agy | claude | codex | cursor | kiro | all)
+npx github:ThaiG2Pro/sdlc-kit --target agy --yes
 
-# Verify all installed targets, hooks, AGENTS.md budget, and SQLite FTS5
+# Or install for all 5 platforms at once
+npx github:ThaiG2Pro/sdlc-kit --target all --title "My App" --yes
+
+# Verify installed targets, hooks, AGENTS.md budget, and SQLite FTS5
 ./bin/sdlc-doctor
 ```
 
-Zero external pip dependencies (100% Python 3 standard library + Node >= 18).
+> **Upgrading an existing install?** Add `--force` (or preview changes first with `--check`):
+> ```bash
+> npx github:ThaiG2Pro/sdlc-kit --target agy --force --yes
+> ```
+
+### 2. Onboard your codebase (once per repo)
+
+```bash
+# Probe real build/test/lint commands & git hotspots
+./bin/sdlc-forensics --repo .
+
+# Optional: apply a stack preset (fastapi | laravel | nestjs | nextjs)
+node .agents/tools/apply-stack.mjs nextjs
+```
+
+Then open your IDE and run **`onboarder`** (e.g. `/agents onboarder` on Antigravity, `/onboarder` on Claude) so it writes lean `context/*.md` files and indexes them into SQLite FTS5.
+
+### 3. Run a Feature or Bugfix
+
+- **New Feature / CR / Rebuild (S1 → S6)**: Invoke **`sdlc-full`** (runs Lean 2-Agent mode for low-risk `rigor=lite` tasks, or full 4-role `analyst → architect → developer → qa` isolation for high-risk/full work).
+- **Bugfix / Hotfix (S4 → S6)**: Invoke **`sdlc-fast`** (enforces Red-before-Green regression proof via `bin/sdlc-test-run --verify-regression`).
+- **Step-by-step interactive mode**: Switch directly between `/agents analyst`, `/agents architect`, `/agents developer`, `/agents qa`.
 
 ---
 
@@ -101,25 +129,27 @@ One source (`kit/canonical/` + `kit/shared/`) compiles synchronously to 5 runtim
 
 ---
 
-## Key v3.0 Scientific Harness Capabilities
+## Key Capabilities (v3.0)
 
-1. **Code-Over-Docs Precedence (Xu & Wu Rule)**: Embedded directly in root `AGENTS.md` (`<=100` lines, `<30 KiB`) + `bin/sdlc-doc-garden` CI drift checks.
-2. **8 Chunky MCP Tools (`bin/sdlc-mcp`)**: `sdlc_manage_lifecycle`, `sdlc_record_spec_bundle`, `sdlc_record_design_bundle`, `sdlc_get_work_context`, `sdlc_submit_task_result`, `sdlc_audit_and_verify`, `sdlc_flex_patch`, `sdlc_inspect_query` — deterministic `sort_keys=True` JSON + stripped volatile timestamps for KV-Cache stability.
-3. **Capability-Matched Harnessing (`model_tier: frontier-lean` default)**: Streamlined Prompt Chaining + Deterministic Gate for `scope=tiny` / `bugfix` / `hotfix` on frontier models; switchable to `mid-tier-structured` in `sdlc.config.json`.
-4. **Anti-Self-Evaluation Bias & Forward/Reverse Proofs (`bin/sdlc-test-run`)**: Rejects `test_cmd="manual"` or forged completions; records HMAC-signed `proof_id` (`PRF-...`) in SQLite, compresses PASS output to 2 lines (Reversible Compaction), and verifies Red-before-Green (`--verify-regression`) on bugfixes + `check_test_legality.py` AST/regex hollow-test detection.
-5. **SkillAlchemy Forensics, 4-Layer Memory & Security**: `bin/sdlc-forensics` (live command probe + git hotspots + workspace-only `>=2` time-slice traces), `bin/sdlc-ctx memory dream` (4-layer consolidation + stale pruning), `bin/sdlc-skillscan` (static + semantic prompt-injection scan including `--scan-intake`), and `sdlc-harness-forge` meta-skill.
-6. **OTel Raw Execution Traces, Closed-Loop Evolution & Unhobbling**: Automatic PII-scrubbed OTel spans in `.sdlc/traces/`, `report_harness_problem` circuit-breaker (`max_fix_loops: 3`), human-gated `bin/sdlc-ctx evolve analyze`, `.harness/evals/` (`skills-ref`, 24-query trigger eval, paired `pass^4` eval), and `bin/sdlc-unhobble --check` 90-day pruning audit.
+1. **Zero-Dependency SQLite Context Engine (`bin/sdlc-mcp`)**: 8 chunky MCP tools (~1.5ms, `concise` defaults, atomic & idempotent bundles, branch-isolated `.sdlc/branches/{branch}.db`) + structured `phase_handoff` (`reading_order` & `file_summaries`) to eliminate cross-agent duplicate reads.
+2. **Code-Over-Docs Precedence**: Live source code always overrides stale docs (`AGENTS.md` kept `<=100` lines, `<30 KiB`), enforced with `./bin/sdlc-doc-garden`.
+3. **Capability-Matched Routing (`model_tier: frontier-lean` default)**: Avoids unnecessary 4-subagent overhead on tiny/bugfix/low-risk features while preserving strict 4-role isolation for Auth/Billing/DB Schema/Public API or `rigor=full`.
+4. **Cryptographic Test Proofs (`bin/sdlc-test-run`)**: Rejects `test_cmd="manual"` or unverified completions; records HMAC-signed `proof_id` (`PRF-...`) in SQLite, compresses green output to 2 lines, verifies Red-before-Green (`--verify-regression`) on bugfixes, and scans for hollow tests via `check_test_legality.py`.
+5. **Fail-Closed Guards & Security**: `PreToolUse` hooks block `.env*`/credential reads and enforce role write-fences; `./bin/sdlc-skillscan` scans skills and external intake tickets for prompt injection.
+6. **Observability, 4-Layer Memory & Self-Evolution**: PII-scrubbed OTel traces in `.sdlc/traces/`, `report_harness_problem` circuit-breaker (`max_fix_loops: 3`), `./bin/sdlc-ctx memory dream`, human-gated `./bin/sdlc-ctx evolve analyze`, and `./bin/sdlc-unhobble --check` 90-day pruning audit.
 
 ---
 
-## Verification
+## For Kit Contributors (Testing `sdlc-kit` Itself)
+
+Run these commands inside the `sdlc-kit` repository (not inside a target project):
 
 ```bash
 npm test                                                # 59 SQLite Context Engine & v3 harness unit tests
-./bin/sdlc-doctor                                       # 5-target structural health check
+./bin/sdlc-doctor                                       # Structural health check
 ./bin/sdlc-doc-garden                                   # Stale-doc & budget audit
 ./bin/sdlc-skillscan                                    # Hybrid static + semantic security scan
-python3 .harness/evals/validate_skills_ref.py           # agentskills.io compliance
+python3 .harness/evals/validate_skills_ref.py           # agentskills.io compliance (26 skills)
 python3 .harness/evals/run_trigger_eval.py              # 24-query trigger precision/recall
 python3 .harness/evals/run_paired_eval.py               # Paired With/Without k=4 sandbox eval
 ./bin/sdlc-unhobble --check                             # 90-day / model-upgrade pruning audit
