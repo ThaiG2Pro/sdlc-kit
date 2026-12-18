@@ -24,6 +24,14 @@ metadata:
   - **Code-Over-Docs Precedence**: Live source code overrides stale `docs/` or `context/*.md` unless tagged `[MIGRATION_TARGET]`.
 
 ## 2. Capability-Matched Topology & Gate Governance
+### Step 0: Git Branch / Worktree Isolation (Mandatory Before `init`)
+- Check `git branch --show-current` and `sdlc.config.json` (`git.isolation`, `git.branch_naming`, `git.protected_branches`).
+- If currently on a protected branch (`main`, `master`, `production`, `develop`, `release`) and `git.isolation != "none"`, **create an isolated branch BEFORE calling `sdlc_manage_lifecycle(action="init")`**:
+  - `branch` (default): `git switch -c <type>/<slug>` (e.g. `git switch -c feature/user-auth`).
+  - `worktree`: `git worktree add ../<repo>-<slug> -b <type>/<slug>`.
+  - Resuming an existing change: `git switch <existing-branch>`.
+- Switching branches automatically isolates `.sdlc/branches/<sanitized-branch>.db` so `AC-001`, `ADR-01`, `T1`, `TC-01` never collide across changes. (If `git.isolation == "none"` or multiple changes share a branch, prefix all IDs with a short change tag, e.g. `AC-UI-001`, `T-UI-1`.)
+
 ### Step 1: Select Topology by `model_tier` (Medium Freedom)
 - **`frontier-lean` (Default)**:
   - `scope=tiny`, `bugfix`, `hotfix`, or low-risk `tech-debt`: use **Prompt Chaining + Deterministic Gate** (1 direct build pass with `bin/sdlc-test-run` proof + 1 independent QA pass) to avoid the `+55%` multi-subagent tax.

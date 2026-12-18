@@ -16,7 +16,7 @@
         "",
         "## Quick Actions",
         "- **Status**: Call `sdlc_manage_lifecycle(action=\"status\")` in 1 call.",
-        "- **Kickoff**: Check `status`; if none exists, call `sdlc_manage_lifecycle(action=\"init\", slug=\"<slug>\", work_type=\"feature\", rigor=\"lite\", model_tier=\"frontier-lean\")`.",
+        "- **Kickoff (Branch Isolation First)**: Check `git branch --show-current`; if on a protected branch (`main`/`master`/`develop`) and `sdlc.config.json` `git.isolation != \"none\"`, run `git switch -c <type>/<slug>` BEFORE calling `sdlc_manage_lifecycle(action=\"init\", slug=\"<slug>\", work_type=\"feature\", rigor=\"lite\", model_tier=\"frontier-lean\")`.",
         "- **Capability-Matched Routing**: In `frontier-lean` (default), `scope=tiny` / `bugfix` / `hotfix` use Prompt Chaining + Deterministic Gate; low-risk `rigor=lite` features use Lean 2-Agent Topology (inline S1–S3 + `handoff` -> `developer` -> `qa`); enable full 4-role isolation only for high-risk `scope=standard` (Auth/Billing/Schema/Public API) or `rigor=full`.",
         "- **Cross-Agent Read & Session Hygiene**: Pass `change_id` + `handoff.reading_order` in every subagent brief so roles never cold-scan the repo. In `/goal`, spawn a **fresh** `developer` for `S4-FIX` and a **fresh** `qa` for Retest instead of resuming bloated 40+ turn sessions.",
         "- **Autonomous `/goal` Circuit-Breaker**: Cap `S4-FIX <-> S5` loops at `max_fix_loops: 3`. On environment/tool failure or loop cap, call `sdlc_manage_lifecycle(action=\"report_harness_problem\", ...)` and halt cleanly."
@@ -36,6 +36,7 @@
         "**Invariants**: Never write product code; require Forward/Reverse regression proof (`bin/sdlc-test-run --verify-regression`) on every `bugfix`.",
         "",
         "## Flow",
+        "- **Branch Isolation First**: If on a protected branch (`main`/`master`/`develop`) and `sdlc.config.json` `git.isolation != \"none\"`, run `git switch -c bugfix/<slug>` (or `hotfix/<slug>`) BEFORE `init`.",
         "- `bugfix`: init (`work_type=\"bugfix\"`, `model_tier=\"frontier-lean\"`) -> S4 (`developer` + Forward/Reverse proof) -> S5 (`qa` regression verify) -> S6 release.",
         "- `hotfix`: init (`work_type=\"hotfix\"`) -> S4 minimal fix + `bin/sdlc-test-run` proof -> S6 release.",
         "- Redirect full `feature`/`cr`/`rebuild` requests to `sdlc-full`."

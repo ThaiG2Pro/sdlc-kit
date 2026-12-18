@@ -40,6 +40,65 @@ class SDLCServices:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
 
+    # ── Shared Integrity & Validation Helpers ─────────────────────────────────
+    @staticmethod
+    def _require_dict_item(item: Any, label: str) -> Dict[str, Any]:
+        if not isinstance(item, dict):
+            raise SDLCServiceException(f"{label} must be a JSON object, got {type(item).__name__} ({item!r}).")
+        return item
+
+    def _assert_no_cross_change_collision(
+        self, table: str, pk_col: str, pk_val: str, change_id: str, prefix_hint: str
+    ) -> None:
+        """Prevent ON CONFLICT upserts from silently overwriting another change's row on shared branch DBs."""
+        if not pk_val:
+            return
+        cursor = self.conn.cursor()
+        cursor.execute(f"SELECT change_id FROM {table} WHERE {pk_col} = ?;", (pk_val,))
+        row = cursor.fetchone()
+        if row and row["change_id"] != change_id:
+            tag = re.sub(r"[^A-Za-z0-9]+", "", (change_id.replace("chg-", "") or "CHG")).upper()[:6] or "CHG"
+            raise SDLCServiceException(
+                f"{pk_col} '{pk_val}' already belongs to change '{row['change_id']}'. "
+                f"Isolate each change on its own git branch (`git switch -c <type>/<slug>`), "
+                f"or prefix IDs with your change tag (e.g. '{prefix_hint}-{tag}-01')."
+            )
+
+    def _resolve_mapped_ac_id(
+        self, change_id: str, raw_ac: Optional[str], required: bool = False, field_label: str = "mapped_ac"
+    ) -> Optional[str]:
+        """Validate mapped_ac_id against spec_requirements for change_id to avoid cryptic FOREIGN KEY failures."""
+        ac_val = raw_ac.strip() if isinstance(raw_ac, str) else (str(raw_ac).strip() if raw_ac is not None else "")
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT req_id FROM spec_requirements WHERE change_id = ? ORDER BY req_id ASC;", (change_id,))
+        valid_ids = [r["req_id"] for r in cursor.fetchall()]
+
+        if not ac_val:
+            if not required:
+                return None
+            if valid_ids:
+                return valid_ids[0]
+            raise SDLCServiceException(
+                f"{field_label} is required and change '{change_id}' has no spec_requirements yet. "
+                "Record ACs first via sdlc_record_spec_bundle."
+            )
+
+        if ac_val in valid_ids:
+            return ac_val
+
+        # Also check if ac_val exists on another change so we can give an ultra-specific error
+        cursor.execute("SELECT change_id FROM spec_requirements WHERE req_id = ?;", (ac_val,))
+        other = cursor.fetchone()
+        if other:
+            raise SDLCServiceException(
+                f"{field_label}='{ac_val}' belongs to another change '{other['change_id']}', not '{change_id}'. "
+                f"Valid req_ids for '{change_id}': {valid_ids}"
+            )
+        raise SDLCServiceException(
+            f"{field_label}='{ac_val}' not found in spec_requirements for '{change_id}'. "
+            f"Valid req_ids: {valid_ids}"
+        )
+
     # =========================================================================
     # DOMAIN 3: BATON & INTER-PHASE CONTEXT PROTOCOL
     # =========================================================================
@@ -256,6 +315,7 @@ class SDLCServices:
     ) -> Dict[str, Any]:
         comp_str = json.dumps(components_json) if not isinstance(components_json, str) else components_json
         fields_str = json.dumps(data_fields_json) if not isinstance(data_fields_json, str) else data_fields_json
+        self._assert_no_cross_change_collision("intake_ui_screens", "screen_id", screen_id, change_id, "SCR")
 
         self.conn.execute("""
             INSERT INTO intake_ui_screens (screen_id, change_id, screen_name, purpose, route, figma_image_path, figma_url, layout_spec, components_json, data_fields_json)
@@ -398,6 +458,7 @@ class SDLCServices:
     # DOMAIN 6: REQUIREMENTS & STRIDE (Analyst S1/S2)
     # =========================================================================
     def spec_add_requirement(self, change_id: str, req_id: str, type: str, tag: str, title: str, gwt: Optional[str] = None) -> Dict[str, Any]:
+        self._assert_no_cross_change_collision("spec_requirements", "req_id", req_id, change_id, "AC")
         self.conn.execute("""
             INSERT INTO spec_requirements (req_id, change_id, type, tag, title, given_when_then, status)
             VALUES (?, ?, ?, ?, ?, ?, 'SPECIFIED')
@@ -465,10 +526,11 @@ class SDLCServices:
 
     def spec_add_edge_case(self, change_id: str, category: str, scenario: str, expected_behavior: str, mapped_ac_id: Optional[str] = None) -> Dict[str, Any]:
         norm_cat = self._normalize_edge_case_category(category)
+        resolved_ac = self._resolve_mapped_ac_id(change_id, mapped_ac_id, required=False, field_label="mapped_ac_id")
         self.conn.execute("""
             INSERT INTO spec_edge_cases (change_id, category, scenario, expected_behavior, mapped_ac_id)
             VALUES (?, ?, ?, ?, ?);
-        """, (change_id, norm_cat, scenario, expected_behavior, mapped_ac_id))
+        """, (change_id, norm_cat, scenario, expected_behavior, resolved_ac))
         self.conn.commit()
         return {"scenario": scenario, "category": norm_cat, "status": "STORED"}
 
@@ -506,11 +568,18 @@ class SDLCServices:
         return {"clarification_id": clarification_id, "status": "ANSWERED"}
 
     def spec_add_stride_threat(self, threat_id: str, change_id: str, category: str, description: str, mitigation_strategy: str, mapped_ac_id: Optional[str] = None) -> Dict[str, Any]:
+        self._assert_no_cross_change_collision("spec_stride_threats", "threat_id", threat_id, change_id, "TH")
         norm_cat = self._normalize_stride_category(category)
+        resolved_ac = self._resolve_mapped_ac_id(change_id, mapped_ac_id, required=False, field_label="mapped_ac_id")
         self.conn.execute("""
             INSERT INTO spec_stride_threats (threat_id, change_id, category, description, mitigation_strategy, mapped_ac_id)
-            VALUES (?, ?, ?, ?, ?, ?);
-        """, (threat_id, change_id, norm_cat, description, mitigation_strategy, mapped_ac_id))
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(threat_id) DO UPDATE SET
+                category = excluded.category,
+                description = excluded.description,
+                mitigation_strategy = excluded.mitigation_strategy,
+                mapped_ac_id = excluded.mapped_ac_id;
+        """, (threat_id, change_id, norm_cat, description, mitigation_strategy, resolved_ac))
         self.conn.commit()
         return {"threat_id": threat_id, "status": "STORED"}
 
@@ -627,6 +696,7 @@ class SDLCServices:
         return "application"
 
     def design_add_component(self, change_id: str, component_id: str, name: str, layer: str, responsibility: str, deps: Optional[List[str]] = None, commit: bool = True) -> Dict[str, Any]:
+        self._assert_no_cross_change_collision("design_components", "component_id", component_id, change_id, "COMP")
         norm_layer = self._normalize_component_layer(layer)
         self.conn.execute("""
             INSERT INTO design_components (component_id, change_id, name, layer, responsibility, dependencies_json)
@@ -653,9 +723,17 @@ class SDLCServices:
     # DOMAIN 8: TASK GRAPH & IMPLEMENTATION (Developer S4/S6)
     # =========================================================================
     def task_create(self, change_id: str, task_id: str, order: int, title: str, file: str, mapped_acs: List[str], depends_on: Optional[List[str]] = None, is_checkpoint: bool = False) -> Dict[str, Any]:
+        self._assert_no_cross_change_collision("task_graph", "task_id", task_id, change_id, "T")
         self.conn.execute("""
             INSERT INTO task_graph (task_id, change_id, order_index, title, target_file, mapped_acs_json, depends_on_json, is_checkpoint, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'TODO');
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'TODO')
+            ON CONFLICT(task_id) DO UPDATE SET
+                order_index = excluded.order_index,
+                title = excluded.title,
+                target_file = excluded.target_file,
+                mapped_acs_json = excluded.mapped_acs_json,
+                depends_on_json = excluded.depends_on_json,
+                is_checkpoint = excluded.is_checkpoint;
         """, (task_id, change_id, order, title, file, json.dumps(mapped_acs), json.dumps(depends_on or []), 1 if is_checkpoint else 0))
         self.conn.commit()
         return {"task_id": task_id, "order": order, "status": "TODO"}
@@ -745,12 +823,20 @@ class SDLCServices:
     # DOMAIN 9: QUALITY ASSURANCE & BUG RCA (QA S5)
     # =========================================================================
     def qa_create_test_scenario(self, change_id: str, scenario_id: str, mapped_ac: str, title: str, steps: str, expected: str, priority: str = "P1") -> Dict[str, Any]:
+        self._assert_no_cross_change_collision("qa_test_scenarios", "scenario_id", scenario_id, change_id, "TC")
+        resolved_ac = self._resolve_mapped_ac_id(change_id, mapped_ac, required=True, field_label="mapped_ac")
         self.conn.execute("""
             INSERT INTO qa_test_scenarios (scenario_id, change_id, mapped_ac_id, title, steps, expected_result, priority)
-            VALUES (?, ?, ?, ?, ?, ?, ?);
-        """, (scenario_id, change_id, mapped_ac, title, steps, expected, priority))
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(scenario_id) DO UPDATE SET
+                mapped_ac_id = excluded.mapped_ac_id,
+                title = excluded.title,
+                steps = excluded.steps,
+                expected_result = excluded.expected_result,
+                priority = excluded.priority;
+        """, (scenario_id, change_id, resolved_ac, title, steps, expected, priority))
         self.conn.commit()
-        return {"scenario_id": scenario_id, "mapped_ac": mapped_ac, "status": "STORED"}
+        return {"scenario_id": scenario_id, "mapped_ac": resolved_ac, "status": "STORED"}
 
     def qa_list_test_scenarios(self, change_id: str, ac_id: Optional[str] = None) -> List[Dict[str, Any]]:
         cursor = self.conn.cursor()
@@ -1182,40 +1268,57 @@ class SDLCServices:
 
     def spec_add_requirements_batch(self, change_id: str, requirements: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Insert or update a batch of acceptance criteria in a single atomic transaction."""
-        for r in requirements:
-            self.conn.execute("""
-                INSERT INTO spec_requirements (req_id, change_id, type, tag, title, given_when_then, status)
-                VALUES (?, ?, ?, ?, ?, ?, 'SPECIFIED')
-                ON CONFLICT(req_id) DO UPDATE SET
-                    tag = excluded.tag,
-                    title = excluded.title,
-                    given_when_then = excluded.given_when_then;
-            """, (
-                r["req_id"],
-                change_id,
-                r.get("type", "AC"),
-                r.get("tag", "CONFIRMED"),
-                r.get("title", ""),
-                r.get("gwt") or r.get("given_when_then")
-            ))
-        self.conn.commit()
+        try:
+            for idx, raw_r in enumerate(requirements):
+                r = self._require_dict_item(raw_r, f"requirements[{idx}]")
+                req_id = (r.get("req_id") or "").strip()
+                if not req_id:
+                    raise SDLCServiceException(f"requirements[{idx}].req_id is required.")
+                self._assert_no_cross_change_collision("spec_requirements", "req_id", req_id, change_id, "AC")
+                self.conn.execute("""
+                    INSERT INTO spec_requirements (req_id, change_id, type, tag, title, given_when_then, status)
+                    VALUES (?, ?, ?, ?, ?, ?, 'SPECIFIED')
+                    ON CONFLICT(req_id) DO UPDATE SET
+                        tag = excluded.tag,
+                        title = excluded.title,
+                        given_when_then = excluded.given_when_then;
+                """, (
+                    req_id,
+                    change_id,
+                    r.get("type", "AC"),
+                    r.get("tag", "CONFIRMED"),
+                    r.get("title", ""),
+                    r.get("gwt") or r.get("given_when_then")
+                ))
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
         return {"change_id": change_id, "inserted_count": len(requirements), "status": "BATCH_COMPLETED"}
 
     def spec_add_edge_cases_batch(self, change_id: str, edge_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Insert a batch of edge cases in a single atomic transaction."""
-        for e in edge_cases:
-            cat = self._normalize_edge_case_category(e.get("category"))
-            self.conn.execute("""
-                INSERT INTO spec_edge_cases (change_id, category, scenario, expected_behavior, mapped_ac_id)
-                VALUES (?, ?, ?, ?, ?);
-            """, (
-                change_id,
-                cat,
-                e.get("scenario", ""),
-                e.get("expected", e.get("expected_behavior", "Error or fallback")),
-                e.get("mapped_ac") or e.get("mapped_ac_id")
-            ))
-        self.conn.commit()
+        try:
+            for idx, raw_e in enumerate(edge_cases):
+                e = self._require_dict_item(raw_e, f"edge_cases[{idx}]")
+                cat = self._normalize_edge_case_category(e.get("category"))
+                resolved_ac = self._resolve_mapped_ac_id(
+                    change_id, e.get("mapped_ac") or e.get("mapped_ac_id"), required=False, field_label=f"edge_cases[{idx}].mapped_ac"
+                )
+                self.conn.execute("""
+                    INSERT INTO spec_edge_cases (change_id, category, scenario, expected_behavior, mapped_ac_id)
+                    VALUES (?, ?, ?, ?, ?);
+                """, (
+                    change_id,
+                    cat,
+                    e.get("scenario", ""),
+                    e.get("expected", e.get("expected_behavior", "Error or fallback")),
+                    resolved_ac
+                ))
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
         return {"change_id": change_id, "inserted_count": len(edge_cases), "status": "BATCH_COMPLETED"}
 
     def spec_record_bundle(
@@ -1238,10 +1341,12 @@ class SDLCServices:
         handoff_recorded = False
 
         try:
-            for idx, r in enumerate(requirements or []):
+            for idx, raw_r in enumerate(requirements or []):
+                r = self._require_dict_item(raw_r, f"requirements[{idx}]")
                 req_id = (r.get("req_id") or "").strip()
                 if not req_id:
                     raise SDLCServiceException(f"requirements[{idx}].req_id is required.")
+                self._assert_no_cross_change_collision("spec_requirements", "req_id", req_id, change_id, "AC")
                 tag = str(r.get("tag", "CONFIRMED")).upper().strip()
                 if tag not in valid_tags:
                     raise SDLCServiceException(f"requirements[{idx}].tag='{tag}' invalid; expected {valid_tags}.")
@@ -1262,8 +1367,12 @@ class SDLCServices:
                 ))
                 req_count += 1
 
-            for e in edge_cases or []:
+            for idx, raw_e in enumerate(edge_cases or []):
+                e = self._require_dict_item(raw_e, f"edge_cases[{idx}]")
                 cat = self._normalize_edge_case_category(e.get("category"))
+                resolved_ac = self._resolve_mapped_ac_id(
+                    change_id, e.get("mapped_ac") or e.get("mapped_ac_id"), required=False, field_label=f"edge_cases[{idx}].mapped_ac"
+                )
                 self.conn.execute("""
                     INSERT INTO spec_edge_cases (change_id, category, scenario, expected_behavior, mapped_ac_id)
                     VALUES (?, ?, ?, ?, ?);
@@ -1272,13 +1381,18 @@ class SDLCServices:
                     cat,
                     e.get("scenario", ""),
                     e.get("expected", e.get("expected_behavior", "Error or fallback")),
-                    e.get("mapped_ac") or e.get("mapped_ac_id"),
+                    resolved_ac,
                 ))
                 edge_count += 1
 
-            for idx, t in enumerate(threats or []):
+            for idx, raw_t in enumerate(threats or []):
+                t = self._require_dict_item(raw_t, f"threats[{idx}]")
                 tid = (t.get("threat_id") or f"T-{idx + 1:02d}").strip()
+                self._assert_no_cross_change_collision("spec_stride_threats", "threat_id", tid, change_id, "TH")
                 norm_cat = self._normalize_stride_category(t.get("category", "Spoofing"))
+                resolved_ac = self._resolve_mapped_ac_id(
+                    change_id, t.get("mapped_ac") or t.get("mapped_ac_id"), required=False, field_label=f"threats[{idx}].mapped_ac"
+                )
                 self.conn.execute("""
                     INSERT INTO spec_stride_threats (threat_id, change_id, category, description, mitigation_strategy, mapped_ac_id)
                     VALUES (?, ?, ?, ?, ?, ?)
@@ -1293,11 +1407,12 @@ class SDLCServices:
                     norm_cat,
                     t.get("description") or t.get("scenario") or "Security threat",
                     t.get("mitigation") or t.get("mitigation_strategy") or "Mitigation",
-                    t.get("mapped_ac") or t.get("mapped_ac_id"),
+                    resolved_ac,
                 ))
                 threat_count += 1
 
-            for c in clarifications or []:
+            for idx, raw_c in enumerate(clarifications or []):
+                c = self._require_dict_item(raw_c, f"clarifications[{idx}]")
                 self.conn.execute("""
                     INSERT INTO spec_clarifications (change_id, question, impact, proposed_guess, status)
                     VALUES (?, ?, ?, ?, ?);
@@ -1518,30 +1633,42 @@ class SDLCServices:
 
     def qa_create_scenarios_batch(self, change_id: str, scenarios: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Insert a batch of test scenarios in a single atomic transaction."""
-        for s in scenarios:
-            self.conn.execute("""
-                INSERT INTO qa_test_scenarios (scenario_id, change_id, mapped_ac_id, title, steps, expected_result, priority, execution_status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'UNTESTED')
-                ON CONFLICT(scenario_id) DO UPDATE SET
-                    title = excluded.title,
-                    steps = excluded.steps,
-                    expected_result = excluded.expected_result,
-                    priority = excluded.priority;
-            """, (
-                s["scenario_id"],
-                change_id,
-                s.get("mapped_ac") or s.get("mapped_ac_id", ""),
-                s.get("title", ""),
-                s.get("steps", ""),
-                s.get("expected", s.get("expected_result", "")),
-                s.get("priority", "P1")
-            ))
-        self.conn.commit()
+        try:
+            for idx, raw_s in enumerate(scenarios):
+                s = self._require_dict_item(raw_s, f"scenarios[{idx}]")
+                sid = (s.get("scenario_id") or f"TC-{idx + 1:02d}").strip()
+                self._assert_no_cross_change_collision("qa_test_scenarios", "scenario_id", sid, change_id, "TC")
+                resolved_ac = self._resolve_mapped_ac_id(
+                    change_id, s.get("mapped_ac") or s.get("mapped_ac_id"), required=True, field_label=f"scenarios[{idx}].mapped_ac"
+                )
+                self.conn.execute("""
+                    INSERT INTO qa_test_scenarios (scenario_id, change_id, mapped_ac_id, title, steps, expected_result, priority, execution_status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'UNTESTED')
+                    ON CONFLICT(scenario_id) DO UPDATE SET
+                        mapped_ac_id = excluded.mapped_ac_id,
+                        title = excluded.title,
+                        steps = excluded.steps,
+                        expected_result = excluded.expected_result,
+                        priority = excluded.priority;
+                """, (
+                    sid,
+                    change_id,
+                    resolved_ac,
+                    s.get("title", ""),
+                    s.get("steps", ""),
+                    s.get("expected", s.get("expected_result", "")),
+                    s.get("priority", "P1")
+                ))
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
         return {"change_id": change_id, "inserted_count": len(scenarios), "status": "BATCH_COMPLETED"}
 
     def qa_record_tests_batch(self, change_id: str, test_runs: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Update execution statuses for a batch of test scenarios in a single transaction."""
-        for tr in test_runs:
+        for idx, raw_tr in enumerate(test_runs):
+            tr = self._require_dict_item(raw_tr, f"test_runs[{idx}]")
             raw_st = str(tr.get("status", "PASSED")).upper()
             status = "PASSED" if raw_st in ("PASS", "PASSED") else ("FAILED" if raw_st in ("FAIL", "FAILED") else raw_st)
             self.conn.execute("""
@@ -1579,12 +1706,18 @@ class SDLCServices:
         ver_res = None
 
         try:
-            for idx, s in enumerate(scenarios or []):
+            for idx, raw_s in enumerate(scenarios or []):
+                s = self._require_dict_item(raw_s, f"scenarios[{idx}]")
                 sid = (s.get("scenario_id") or f"TC-{idx + 1:02d}").strip()
+                self._assert_no_cross_change_collision("qa_test_scenarios", "scenario_id", sid, change_id, "TC")
+                resolved_ac = self._resolve_mapped_ac_id(
+                    change_id, s.get("mapped_ac") or s.get("mapped_ac_id"), required=True, field_label=f"scenarios[{idx}].mapped_ac"
+                )
                 self.conn.execute("""
                     INSERT INTO qa_test_scenarios (scenario_id, change_id, mapped_ac_id, title, steps, expected_result, priority, execution_status)
                     VALUES (?, ?, ?, ?, ?, ?, ?, 'UNTESTED')
                     ON CONFLICT(scenario_id) DO UPDATE SET
+                        mapped_ac_id = excluded.mapped_ac_id,
                         title = excluded.title,
                         steps = excluded.steps,
                         expected_result = excluded.expected_result,
@@ -1592,7 +1725,7 @@ class SDLCServices:
                 """, (
                     sid,
                     change_id,
-                    s.get("mapped_ac") or s.get("mapped_ac_id", ""),
+                    resolved_ac,
                     s.get("title", ""),
                     s.get("steps", ""),
                     s.get("expected", s.get("expected_result", "")),
@@ -1600,7 +1733,8 @@ class SDLCServices:
                 ))
                 scen_count += 1
 
-            for tr in test_runs or []:
+            for idx, raw_tr in enumerate(test_runs or []):
+                tr = self._require_dict_item(raw_tr, f"test_runs[{idx}]")
                 raw_st = str(tr.get("status", "PASSED")).upper().strip()
                 st = "PASSED" if raw_st in ("PASS", "PASSED") else ("FAILED" if raw_st in ("FAIL", "FAILED") else raw_st)
                 self.conn.execute("""
@@ -1610,7 +1744,8 @@ class SDLCServices:
                 """, (st, change_id, tr.get("scenario_id") or tr.get("test_id")))
                 run_count += 1
 
-            for idx, b in enumerate(bugs or []):
+            for idx, raw_b in enumerate(bugs or []):
+                b = self._require_dict_item(raw_b, f"bugs[{idx}]")
                 bid = (b.get("bug_id") or f"BUG-{idx + 1:02d}").strip()
                 sev = str(b.get("severity", "MEDIUM")).upper().strip()
                 raw_cls = str(b.get("classification", "LOGIC-BUG")).upper().strip()
@@ -1632,7 +1767,8 @@ class SDLCServices:
                 )
                 bug_count += 1
 
-            for idx, h in enumerate(hollow_tests or []):
+            for idx, raw_h in enumerate(hollow_tests or []):
+                h = self._require_dict_item(raw_h, f"hollow_tests[{idx}]")
                 ht = str(h.get("hollow_type", "H1_NO_ASSERT")).upper().strip()
                 if ht not in valid_hollow:
                     raise SDLCServiceException(f"hollow_tests[{idx}].hollow_type='{ht}' invalid; expected {valid_hollow}.")
@@ -1803,7 +1939,8 @@ class SDLCServices:
                 )
                 ep_cnt += 1
 
-            for idx, c in enumerate(components or [], start=1):
+            for idx, raw_c in enumerate(components or [], start=1):
+                c = self._require_dict_item(raw_c, f"components[{idx - 1}]")
                 cid = c.get("component_id") or c.get("id") or f"COMP-{idx:02d}"
                 self.design_add_component(
                     change_id=change_id,
@@ -1816,8 +1953,12 @@ class SDLCServices:
                 )
                 comp_cnt += 1
 
-            for idx, t in enumerate(tasks or [], start=1):
-                tid = t["task_id"]
+            for idx, raw_t in enumerate(tasks or [], start=1):
+                t = self._require_dict_item(raw_t, f"tasks[{idx - 1}]")
+                tid = t.get("task_id")
+                if not tid:
+                    raise SDLCServiceException(f"tasks[{idx - 1}].task_id is required.")
+                self._assert_no_cross_change_collision("task_graph", "task_id", tid, change_id, "T")
                 order_idx = int(t.get("order", t.get("order_index", idx)))
                 tfile = t.get("file") or t.get("target_file")
                 if not tfile:
