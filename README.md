@@ -6,6 +6,71 @@ A **project-agnostic, multi-target** SDLC Agent Harness for **Google Antigravity
 
 ---
 
+## Architecture Overview
+
+```mermaid
+flowchart TB
+    subgraph SRC["1. Canonical Harness IR (Single Source of Truth)"]
+        direction LR
+        IR["kit/canonical/ & kit/shared/\nAGENTS.md · agents.json · Skills · Hooks · Engine"]
+        COMP["bin/init.mjs\nMulti-Target Compiler"]
+        TARGETS["5 Target Runtimes\nAntigravity · Claude · Codex · Cursor · Kiro"]
+        IR --> COMP --> TARGETS
+    end
+
+    subgraph ORCH["2. Capability-Matched SDLC Pipeline (model_tier: frontier-lean)"]
+        direction LR
+        O["Orchestrator\nsdlc-full · sdlc-fast"]
+        S12["S1-S2 Analyst\nSpec & Edge Cases"]
+        S3["S3 Architect\nADRs · Tasks · Sprint Contract"]
+        S4["S4 Developer\nCode · Tests · S4-FIX"]
+        S5["S5 QA Evaluator\nTriangulation · Legality"]
+        S6["S6 Release\nArchive & Retro"]
+
+        O -->|"Full 4-Role (High-Risk / full)"| S12
+        S12 -->|"SPEC_LOCK + Handoff"| S3
+        S3 -->|"DESIGN_REVIEW + Handoff"| S4
+        O -.->|"Lean 2-Agent / Fast-Track"| S4
+        S4 -->|"BUILD + HMAC Proof"| S5
+        S5 -->|"NO-GO (Fresh S4-FIX, max 3)"| S4
+        S5 -->|"GO (QA Gate)"| S6
+    end
+
+    subgraph GUARD["3. Deterministic Computational Guards (Fail-Closed)"]
+        direction LR
+        H_START["SessionStart\nStatus · Memory · Reading Order"]
+        H_PRE["PreToolUse\nWrite-Fence · Shell · Secret Guard"]
+        H_POST["PostToolUse & Stop\nFast-Lint · Loop-Limit Breaker"]
+        PROOF["bin/sdlc-test-run\nHMAC Proof · Red/Green · Legality"]
+    end
+
+    subgraph ENGINE["4. Zero-Dependency SQLite Context Engine (~1.5ms)"]
+        direction LR
+        MCP["8 Chunky MCP Tools (bin/sdlc-mcp)\nConcise Defaults · Atomic Bundles"]
+        DB[(".sdlc/branches/{branch}.db\nState · Specs · Task Graph · Handoff\nSprint Contract · Proofs · FTS5")]
+        OBS["Loop-2 Observability\nOTel Traces · 4-Layer Memory · Dreaming"]
+        MCP <--> DB
+        DB <--> OBS
+    end
+
+    TARGETS --> ORCH
+    ORCH <--> GUARD
+    ORCH <--> MCP
+    PROOF --> DB
+
+    classDef src fill:#1e293b,stroke:#64748b,color:#f8fafc
+    classDef orch fill:#0f172a,stroke:#38bdf8,color:#f8fafc
+    classDef guard fill:#3b1d2e,stroke:#f43f5e,color:#fff1f2
+    classDef engine fill:#064e3b,stroke:#10b981,color:#ecfdf5
+
+    class IR,COMP,TARGETS src
+    class O,S12,S3,S4,S5,S6 orch
+    class H_START,H_PRE,H_POST,PROOF guard
+    class MCP,DB,OBS engine
+```
+
+---
+
 ## Quickstart
 
 ```bash
@@ -50,7 +115,7 @@ One source (`kit/canonical/` + `kit/shared/`) compiles synchronously to 5 runtim
 ## Verification
 
 ```bash
-npm test                                                # 48 SQLite Context Engine & v3 harness unit tests
+npm test                                                # 59 SQLite Context Engine & v3 harness unit tests
 ./bin/sdlc-doctor                                       # 5-target structural health check
 ./bin/sdlc-doc-garden                                   # Stale-doc & budget audit
 ./bin/sdlc-skillscan                                    # Hybrid static + semantic security scan
