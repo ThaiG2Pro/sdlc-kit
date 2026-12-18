@@ -68,6 +68,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Bidirectional Trigger Evaluator (Static Schema Check or Live LLM Runner)")
     parser.add_argument("--runner", default=None, help='Live CLI agent command (e.g. "claude -p", "codex exec", "agy -p"). Omit for dry-run static check.')
     parser.add_argument("--triggers", default=None, help="Path to triggers.json")
+    parser.add_argument("--min-recall", type=float, default=0.90, help="Minimum recall in live mode (default: 0.90)")
+    parser.add_argument("--min-precision", type=float, default=1.00, help="Minimum precision in live mode (default: 1.00 = 0 false positives)")
     parser.add_argument("--timeout", type=int, default=60, help="Per-query timeout in seconds (live mode)")
     parser.add_argument("--json", action="store_true", help="Output JSON")
     args = parser.parse_args()
@@ -94,7 +96,8 @@ def main() -> int:
         if exp and exp not in descriptions:
             missing_skills.append(exp)
     for name, desc in descriptions.items():
-        if "do not trigger" not in desc.lower():
+        dl = desc.lower()
+        if "do not trigger" not in dl and "do not use" not in dl:
             missing_neg_triggers.append(name)
 
     static_ok = len(queries) >= 20 and pos_cnt >= 10 and neg_cnt >= 10 and not missing_skills and not missing_neg_triggers
@@ -148,7 +151,20 @@ def main() -> int:
 
     precision = tp / (tp + fp) if (tp + fp) else 1.0
     recall = tp / (tp + fn) if (tp + fn) else 1.0
-    passed = static_ok and precision >= 0.90 and recall >= 0.90
+    passed = static_ok and precision >= args.min_precision and recall >= args.min_recall
+
+    split_metrics = {}
+    for sp in ("train", "holdout"):
+        sp_rows = [d for d in details if d["split"] == sp]
+        s_tp = sum(1 for d in sp_rows if d["expected"] is not None and d["predicted"] == d["expected"])
+        s_fn = sum(1 for d in sp_rows if d["expected"] is not None and d["predicted"] != d["expected"])
+        s_fp = sum(1 for d in sp_rows if d["expected"] is None and d["predicted"] is not None)
+        split_metrics[sp] = {
+            "precision": round(s_tp / (s_tp + s_fp), 4) if (s_tp + s_fp) else 1.0,
+            "recall": round(s_tp / (s_tp + s_fn), 4) if (s_tp + s_fn) else 1.0,
+            "fp": s_fp,
+            "fn": s_fn,
+        }
 
     report = {
         "mode": "LIVE_LLM_TRIGGER_EVAL",
@@ -157,8 +173,11 @@ def main() -> int:
         "passed": passed,
         "precision": round(precision, 4),
         "recall": round(recall, 4),
+        "min_precision": args.min_precision,
+        "min_recall": args.min_recall,
         "queries_total": len(queries),
         "tp": tp, "fp": fp, "fn": fn, "tn": tn,
+        "splits": split_metrics,
         "details": details,
     }
     if args.json:

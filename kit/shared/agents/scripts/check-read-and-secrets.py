@@ -167,7 +167,12 @@ def main() -> int:
             sys.stdout.write(json.dumps({"decision": "deny", "reason": f"BLOCKED: {reason}"}) + "\n")
             return 0
         if is_cursor:
-            sys.stdout.write(json.dumps({"permission": "deny", "user_message": f"BLOCKED: {reason}"}) + "\n")
+            deny_msg = f"BLOCKED: {reason}"
+            sys.stdout.write(json.dumps({
+                "permission": "deny",
+                "agent_message": deny_msg,
+                "user_message": deny_msg,
+            }) + "\n")
             return 2
         sys.stderr.write(f"BLOCKED: {reason}\n")
         return 2

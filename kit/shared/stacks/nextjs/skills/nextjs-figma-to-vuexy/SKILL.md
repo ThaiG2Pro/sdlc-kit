@@ -28,3 +28,20 @@ metadata:
 - Never hardcode physical `ml-*`/`mr-*` when Vuexy expects logical `mis-*`/`mie-*` (breaks RTL support).
 - Always load `AppReactApexCharts` with `next/dynamic(..., { ssr: false })`.
 - See `references/vuexy-component-catalog.md` only when looking up specific component props or spacing tokens.
+## 3. Canonical Pattern (DON'T vs DO — Anti-AI-Slop)
+**DON'T (physical margins, hardcoded hex, SSR-unsafe chart, generic Inter fallback):**
+```tsx
+import Chart from "react-apexcharts"; // crashes SSR
+<Box className="ml-4 mr-2" sx={{ color: "#333333", background: "linear-gradient(purple, white)" }} />
+```
+**DO (Tailwind logical properties, MUI theme tokens, dynamic chart):**
+```tsx
+const AppReactApexCharts = dynamic(() => import("@/libs/styles/AppReactApexCharts"), { ssr: false });
+<Box className="mis-4 mie-2 flex gap-4" sx={{ color: "text.primary", bgcolor: "background.paper" }}>
+  <i className="tabler-chart-bar" />
+</Box>
+```
+
+## Falsifiable Definition of Done
+1. All 4 UI states (`default`, `loading`, `empty`, `error`) are implemented using `@core/components/` and MUI theme tokens (0 hardcoded hex where tokens exist).
+2. `bin/sdlc-test-run --change "<id>" --task "<T>" -- npx tsc --noEmit` and lint exit `0`.

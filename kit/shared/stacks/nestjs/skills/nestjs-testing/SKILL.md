@@ -25,3 +25,23 @@ metadata:
 ## Gotchas
 - Forgetting `await app.close()` in `afterAll` leaves open DB/Redis handles and hangs Jest.
 - Testing only `expect(res.status).toBe(200)` without checking payload/DB mutations fails QA hollow-test audit.
+## 3. Canonical Pattern (DON'T vs DO)
+**DON'T (status-only test & leaked app handle):**
+```ts
+it("creates order", async () => {
+  await request(app.getHttpServer()).post("/orders").expect(201); // no AC-ID, no DB check
+});
+```
+**DO (AC-ID + DB persistence check + clean teardown):**
+```ts
+afterAll(async () => { await app.close(); });
+it("persists order for tenant (AC-001)", async () => {
+  const res = await request(app.getHttpServer()).post("/api/v1/orders").send(dto).expect(201);
+  const row = await orderRepo.findOneBy({ id: res.body.id });
+  expect(row?.status).toBe("PENDING");
+});
+```
+
+## Falsifiable Definition of Done
+1. `bin/sdlc-test-run --change "<id>" --task "<T>" --failfast -- npx jest <path>` exits `0` with HMAC `proof_id`.
+2. `check_test_legality.py --paths <test_files>` exits `0` and `afterAll` calls `await app.close()`.

@@ -330,9 +330,11 @@ def main() -> int:
     if is_cursor_hook:
         if reason:
             who = actor or "the orchestrator"
+            deny_msg = f"BLOCKED: {who} may not run this shell command — {reason}."
             sys.stdout.write(json.dumps({
                 "permission": "deny",
-                "user_message": f"BLOCKED: {who} may not run this shell command — {reason}."
+                "agent_message": deny_msg,
+                "user_message": deny_msg,
             }) + "\n")
             return 2
         sys.stdout.write(json.dumps({"permission": "allow"}) + "\n")

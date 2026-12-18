@@ -26,3 +26,25 @@ metadata:
 ## Gotchas
 - Pydantic v2 replaces `.dict()` / `orm_mode = True` with `.model_dump()` / `ConfigDict(from_attributes=True)`.
 - Never bind mutable defaults (`list`/`dict`) in FastAPI query/body parameters.
+## 3. Canonical Pattern (DON'T vs DO)
+**DON'T (exposes ORM model & mutable default):**
+```python
+@router.post("/orders")
+def create_order(tags: list[str] = [], db: Session = Depends(get_db)):
+    return db.query(OrderORM).first()  # leaks ORM & raw query in router
+```
+**DO (Pydantic v2 response schema + DI service boundary):**
+```python
+class OrderResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    status: str
+
+@router.post("/orders", status_code=201, response_model=OrderResponse)
+async def create_order(payload: OrderCreate, svc: OrderService = Depends(get_order_service)):
+    return await svc.create(payload)
+```
+
+## Falsifiable Definition of Done
+1. Every endpoint declares explicit `response_model` and status codes (`201`/`204`/`409`/`422`) with zero raw SQLAlchemy queries in routers.
+2. Auth/RBAC and ownership checks run via `Depends(...)` before service logic executes.

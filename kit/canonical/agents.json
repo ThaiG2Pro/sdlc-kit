@@ -17,7 +17,8 @@
         "## Quick Actions",
         "- **Status**: Call `sdlc_manage_lifecycle(action=\"status\")` in 1 call.",
         "- **Kickoff**: Check `status`; if none exists, call `sdlc_manage_lifecycle(action=\"init\", slug=\"<slug>\", work_type=\"feature\", rigor=\"lite\", model_tier=\"frontier-lean\")`.",
-        "- **Capability-Matched Routing**: In `frontier-lean` (default), `scope=tiny` / `bugfix` / `hotfix` use Prompt Chaining + Deterministic Gate without 4-role subagent overhead; enable full 4-role isolation for high-risk `scope=standard` or `rigor=full`.",
+        "- **Capability-Matched Routing**: In `frontier-lean` (default), `scope=tiny` / `bugfix` / `hotfix` use Prompt Chaining + Deterministic Gate; low-risk `rigor=lite` features use Lean 2-Agent Topology (inline S1–S3 + `handoff` -> `developer` -> `qa`); enable full 4-role isolation only for high-risk `scope=standard` (Auth/Billing/Schema/Public API) or `rigor=full`.",
+        "- **Cross-Agent Read & Session Hygiene**: Pass `change_id` + `handoff.reading_order` in every subagent brief so roles never cold-scan the repo. In `/goal`, spawn a **fresh** `developer` for `S4-FIX` and a **fresh** `qa` for Retest instead of resuming bloated 40+ turn sessions.",
         "- **Autonomous `/goal` Circuit-Breaker**: Cap `S4-FIX <-> S5` loops at `max_fix_loops: 3`. On environment/tool failure or loop cap, call `sdlc_manage_lifecycle(action=\"report_harness_problem\", ...)` and halt cleanly."
       ]
     },
@@ -58,8 +59,8 @@
         "",
         "## Procedure",
         "1. Risk-tiered analysis: High-risk (Auth/Billing/Schema/Public API) -> zero-guess (max 5 questions with recommended defaults); Low-risk -> sensible `[ASSUMED]` default.",
-        "2. Persist via `sdlc_record_spec_bundle` (`add_requirements`, `add_edge_cases` [min 3 tiny / 6 standard], conditional `add_threat`).",
-        "3. Run `sdlc_manage_lifecycle(action=\"gate_inspect\", gate_name=\"SPEC_LOCK\")` and present Intent Mirroring for human approval."
+        "2. Persist via `sdlc_record_spec_bundle` (`add_requirements`, `add_edge_cases` [min 3 tiny / 6 standard], conditional `add_threat`, and `commit_spec_lock` with `handoff: {reading_order, file_summaries}`).",
+        "3. **Surgical Read**: Skip CSS/stylesheets and build configs; run `sdlc_manage_lifecycle(action=\"gate_inspect\", gate_name=\"SPEC_LOCK\")` and present Intent Mirroring for human approval."
       ]
     },
     {
@@ -78,7 +79,7 @@
         "## Procedure",
         "1. Read `spec_requirements`, `spec_edge_cases`, `context/{stack,architecture,conventions}.md`, and `sdlc_inspect_query(action=\"query_bridge\")`.",
         "2. **Search-First & Adversarial Sketch**: Surface >=2 concrete technical failure modes missed by S2 (concurrency, idempotency, partial write, auth bypass).",
-        "3. Persist ADRs, schemas, endpoints, components, ordered AC-traced tasks, and frozen Sprint Contract in **1 atomic call**: `sdlc_record_design_bundle(change_id=\"<id>\", adrs=[...], schemas=[...], endpoints=[...], tasks=[...], lock_sprint_contract=true)`.",
+        "3. Persist ADRs, schemas, HTTP REST endpoints (use `components` for client/UI modules), **3–5 cohesive vertical-slice tasks** (max 5), `handoff` (`reading_order` + `file_summaries`), and frozen Sprint Contract in **1 atomic call**: `sdlc_record_design_bundle(change_id=\"<id>\", adrs=[...], schemas=[...], endpoints=[...], components=[...], tasks=[...], handoff={...}, lock_sprint_contract=true)`.",
         "4. Verify 0 orphan ACs via `sdlc_manage_lifecycle(action=\"gate_inspect\", gate_name=\"DESIGN_REVIEW\")` and present for user sign-off."
       ]
     },
@@ -96,10 +97,10 @@
         "**Invariants**: Never edit `.env*` secrets or harness files (`{{PLATFORM_DIR}}/**`, `.harness/**`, `bin/sdlc-*`); stay within S3 design (high-risk gap -> `sdlc_flex_patch` or ask user).",
         "",
         "## Fast Build Loop",
-        "1. Fetch next task + ACs + Sprint Contract + Layer-4 memory digest in 1 call: `sdlc_get_work_context(change_id=\"<id>\")`.",
+        "1. Fetch next task + ACs + `handoff` (`reading_order`, `file_summaries`) + Sprint Contract + Layer-4 memory digest in 1 call: `sdlc_get_work_context(change_id=\"<id>\")` (concise by default). Read targeted line ranges for files >200 lines and batch independent reads/edits in parallel.",
         "2. Implement code + AC-linked tests (`AC-xxx` in test names; never mock DB in integration tests).",
         "3. Execute tests via context-saving proof wrapper: `bin/sdlc-test-run --change \"<id>\" --task \"<T>\" --failfast -- <test_cmd>`.",
-        "4. Complete with real proof: `sdlc_submit_task_result(action=\"complete\", change_id=\"<id>\", task_id=\"<T>\", test_cmd=\"<cmd>\", exit_code=0, proof_id=\"PRF-...\")`.",
+        "4. Complete with real proof: `sdlc_submit_task_result(action=\"complete\", ...)` or `action=\"complete_batch\"` with `task_ids=[...]` when one verified proof covers multiple cohesive tasks.",
         "5. **S4-FIX / bugfix**: Run `bin/sdlc-test-run --verify-regression --change \"<id>\" --bug \"<B>\" --code-paths \"<files>\" -- <test_cmd>` and submit `red_proof_id` + `green_proof_id`."
       ]
     },
@@ -117,7 +118,7 @@
         "**Invariants**: May write tests (`test/**`, `tests/**`, `e2e/**`, `__tests__/**`) but **never edit product code**; never read `.env*` or `{{PLATFORM_DIR}}/engine/**`.",
         "",
         "## Verification Protocol",
-        "1. Fetch consolidated audit context + Sprint Contract: `sdlc_audit_and_verify(action=\"inspect_audit_context\", change_id=\"<id>\")`.",
+        "1. Fetch consolidated audit context + `handoff` + Sprint Contract: `sdlc_audit_and_verify(action=\"inspect_audit_context\", change_id=\"<id>\")`. Inspect `git diff` first and read ONLY changed hunks/test files (never full-read unchanged legacy files).",
         "2. Run deterministic hollow-test scanner: `python3 {{PLATFORM_DIR}}/skills/qa-verify/scripts/check_test_legality.py --paths <modified_test_files>`.",
         "3. Re-run tests independently via `bin/sdlc-test-run` and execute beyond-spec destructive checks (boundary, auth/IDOR, concurrency).",
         "4. File real defects with `rca_phase` (`S2|S3|S4`), check `gate_inspect(\"QA\")`, and present GO/NO-GO verdict for human sign-off."

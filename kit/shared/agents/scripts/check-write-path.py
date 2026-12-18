@@ -583,7 +583,11 @@ def main():
             sys.stdout.write(json.dumps({"decision": "deny", "reason": msg.strip()}) + "\n")
             sys.exit(0)
         if is_cursor_hook:
-            sys.stdout.write(json.dumps({"permission": "deny", "user_message": msg.strip()}) + "\n")
+            sys.stdout.write(json.dumps({
+                "permission": "deny",
+                "agent_message": msg.strip(),
+                "user_message": msg.strip(),
+            }) + "\n")
             sys.exit(2)
         sys.stderr.write(msg)
         sys.exit(2)

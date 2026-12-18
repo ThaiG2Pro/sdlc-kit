@@ -80,7 +80,8 @@ CREATE TABLE IF NOT EXISTS phase_handoff (
     contentious_points TEXT,           -- JSON array of strings
     implicit_assumptions TEXT,         -- JSON array of strings
     risky_areas TEXT,                  -- JSON array of strings
-    reading_order TEXT NOT NULL,       -- JSON array of paths
+    reading_order TEXT NOT NULL,       -- JSON array of paths (e.g. ["src/App.tsx:1-80"])
+    file_summaries TEXT,               -- JSON object {path: compact summary} to prevent cross-agent re-reads
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -230,6 +231,9 @@ CREATE TABLE IF NOT EXISTS spec_stride_threats (
     mitigation_strategy TEXT NOT NULL,
     mapped_ac_id TEXT REFERENCES spec_requirements(req_id)
 );
+
+CREATE VIEW IF NOT EXISTS spec_threats AS SELECT * FROM spec_stride_threats;
+CREATE VIEW IF NOT EXISTS threats AS SELECT * FROM spec_stride_threats;
 
 -- DOMAIN 6: DESIGN & ARCHITECTURE (Architect S3)
 CREATE TABLE IF NOT EXISTS design_schemas (
@@ -470,4 +474,4 @@ CREATE TABLE IF NOT EXISTS harness_incidents (
 
 CREATE VIEW IF NOT EXISTS incidents AS SELECT * FROM harness_incidents;
 
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;

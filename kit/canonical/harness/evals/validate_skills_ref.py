@@ -18,7 +18,8 @@ import sys
 from typing import Dict, List
 
 
-ALLOWED_FM_KEYS = {"name", "description", "license", "compatibility", "metadata"}
+ALLOWED_FM_KEYS = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
+MAX_DESCRIPTION_CHARS = 512
 
 
 def validate_skill_dir(skill_dir: str) -> List[str]:
@@ -63,8 +64,19 @@ def validate_skill_dir(skill_dir: str) -> List[str]:
 
     if "description" not in top_keys:
         errors.append(f"{dir_name}: missing description")
-    elif "do not trigger" not in re.sub(r"\s+", " ", fm_text).lower():
-        errors.append(f"{dir_name}: description missing Negative Triggers ('Do NOT trigger when...')")
+    else:
+        dm = re.search(r"description:\s*>-?\n([\s\S]*?)(?:\n[a-zA-Z0-9_-]+:|\Z)", fm_text)
+        if dm:
+            desc_clean = " ".join(dm.group(1).split())
+        else:
+            dm2 = re.search(r"description:\s*(.+)", fm_text)
+            desc_clean = dm2.group(1).strip().strip('"').strip("'") if dm2 else ""
+        if len(desc_clean) > MAX_DESCRIPTION_CHARS:
+            errors.append(
+                f"{dir_name}: description is {len(desc_clean)} chars (>{MAX_DESCRIPTION_CHARS} char portability ceiling)"
+            )
+        if "do not trigger" not in desc_clean.lower() and "do not use" not in desc_clean.lower():
+            errors.append(f"{dir_name}: description missing Negative Triggers ('Do NOT trigger/use when...')")
 
     # Check references/ depth <= 1 and TOC if >100 lines
     ref_dir = os.path.join(skill_dir, "references")

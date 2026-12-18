@@ -24,3 +24,24 @@ metadata:
 ## Gotchas
 - Missing `whitelist: true` on `ValidationPipe` silently lets extra fields reach repository updates.
 - Fastify adapter (`@nestjs/platform-fastify`) differs from Express on raw body parsing and multipart handling — check `context/stack.md` before adding middleware.
+## 3. Canonical Pattern (DON'T vs DO)
+**DON'T (raw entity return & trusting client tenantId):**
+```ts
+@Post()
+create(@Body() body: any) { return this.repo.save(body); } // no DTO, no Guard, leaks entity
+```
+**DO (validated DTO + Guard + Swagger decorators):**
+```ts
+@ApiTags("orders")
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Post()
+@ApiOperation({ summary: "Create order" })
+@ApiResponse({ status: 201, type: OrderResponseDto })
+create(@CurrentUser() user: AuthUser, @Body() dto: CreateOrderDto): Promise<OrderResponseDto> {
+  return this.orderService.create(user.tenantId, dto);
+}
+```
+
+## Falsifiable Definition of Done
+1. Global `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true })` is active and zero handlers leak raw entities.
+2. Every controller/handler/DTO carries complete `@ApiTags`, `@ApiOperation`, `@ApiResponse`, and `@ApiProperty` decorators.

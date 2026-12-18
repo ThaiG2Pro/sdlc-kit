@@ -25,3 +25,23 @@ metadata:
 ## Gotchas
 - Dispatching a queued job inside `DB::transaction` without `->afterCommit()` causes workers to read uncommitted rows.
 - Eloquent `$guarded = []` silently exposes sensitive columns like `is_admin` or `role`.
+## 3. Canonical Pattern (DON'T vs DO)
+**DON'T (dispatching job before commit & unguarded model):**
+```php
+DB::transaction(function () use ($order) {
+    $order->update(["status" => "paid"]);
+    SendReceiptJob::dispatch($order->id); // worker may read uncommitted state
+});
+```
+**DO (pessimistic lock + afterCommit dispatch):**
+```php
+DB::transaction(function () use ($orderId) {
+    $order = Order::whereKey($orderId)->lockForUpdate()->firstOrFail();
+    $order->update(["status" => "paid"]);
+    SendReceiptJob::dispatch($order->id)->afterCommit();
+});
+```
+
+## Falsifiable Definition of Done
+1. `php artisan migrate && php artisan migrate:rollback --step=1 && php artisan migrate` exits `0` on test DB.
+2. Zero `$guarded = []` models and all transaction-scoped jobs use `->afterCommit()`.

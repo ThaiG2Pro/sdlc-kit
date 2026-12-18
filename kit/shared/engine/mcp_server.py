@@ -76,7 +76,7 @@ TOOLS = [
                     "enum": [
                         "init", "get", "list", "status", "transition", "scope",
                         "model_tier", "gate_inspect", "gate_pass", "gate_block",
-                        "report_harness_problem", "list_incidents"
+                        "record_handoff", "report_harness_problem", "list_incidents"
                     ],
                     "description": "Lifecycle action to perform."
                 },
@@ -91,6 +91,21 @@ TOOLS = [
                 "reason": {"type": "string", "description": "Reason for transition, scope escalation, force-pass, or problem detail."},
                 "category": {"type": "string", "description": "Incident category for report_harness_problem (ENV_BROKEN, TOOL_HANG, MISSING_CREDENTIAL, HOOK_FALSE_POSITIVE, LOOP_LIMIT_REACHED)."},
                 "actor_role": {"type": "string", "description": "Calling role name for telemetry and incident attribution."},
+                "handoff": {
+                    "type": "object",
+                    "description": "Structured inter-phase handoff for record_handoff: {from_phase, to_phase, author_role, key_decisions[], risky_areas[], reading_order[], file_summaries{path: summary}}.",
+                    "properties": {
+                        "from_phase": {"type": "string"},
+                        "to_phase": {"type": "string"},
+                        "author_role": {"type": "string"},
+                        "key_decisions": {"type": "array", "items": {"type": "string"}},
+                        "risky_areas": {"type": "array", "items": {"type": "string"}},
+                        "reading_order": {"type": "array", "items": {"type": "string"}},
+                        "file_summaries": {"type": "object"},
+                        "contentious_points": {"type": "array", "items": {"type": "string"}},
+                        "implicit_assumptions": {"type": "array", "items": {"type": "string"}}
+                    }
+                },
                 "limit": {"type": "integer", "default": 20, "description": "Max changes to return for list action."}
             },
             "required": ["action"]
@@ -109,19 +124,38 @@ TOOLS = [
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["add_requirements", "add_edge_cases", "commit_spec_lock", "record_clarification", "add_threat"],
+                    "enum": ["add_requirements", "add_edge_cases", "commit_spec_lock", "record_clarification", "add_threat", "record_handoff"],
                     "description": "Spec action to perform."
                 },
                 "change_id": {"type": "string", "description": "Target Change ID."},
                 "requirements": {
                     "type": "array",
                     "description": "Array of AC objects: [{'req_id': 'AC-001', 'title': '...', 'gwt': 'GIVEN... WHEN... THEN...', 'tag': 'CONFIRMED'}]",
-                    "items": {"type": "object"}
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "req_id": {"type": "string"},
+                            "title": {"type": "string"},
+                            "gwt": {"type": "string"},
+                            "tag": {"type": "string", "enum": ["CONFIRMED", "ASSUMED", "UNCLEAR", "MISSING"]},
+                            "priority": {"type": "string"}
+                        },
+                        "required": ["req_id", "title"]
+                    }
                 },
                 "edge_cases": {
                     "type": "array",
                     "description": "Array of edge case objects: [{'category': 'boundary', 'scenario': '...', 'expected': '...', 'mapped_ac': 'AC-001'}]",
-                    "items": {"type": "object"}
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "category": {"type": "string"},
+                            "scenario": {"type": "string"},
+                            "expected": {"type": "string"},
+                            "mapped_ac": {"type": "string"}
+                        },
+                        "required": ["scenario"]
+                    }
                 },
                 "scope": {"type": "string", "default": "standard", "description": "S2 scope (standard or tiny)."},
                 "question": {"type": "string", "description": "Question text for clarification."},
@@ -130,7 +164,11 @@ TOOLS = [
                 "category": {"type": "string", "description": "STRIDE category (Spoofing, Tampering, Repudiation, Information_Disclosure, Denial_of_Service, Elevation_of_Privilege)."},
                 "description": {"type": "string", "description": "Concrete threat scenario description."},
                 "mitigation": {"type": "string", "description": "Mitigation strategy for the threat."},
-                "mapped_ac": {"type": "string", "description": "Optional mapped AC ID (e.g. AC-001)."}
+                "mapped_ac": {"type": "string", "description": "Optional mapped AC ID (e.g. AC-001)."},
+                "handoff": {
+                    "type": "object",
+                    "description": "Optional S2->S3 handoff ({reading_order[], file_summaries{path: summary}, key_decisions[], risky_areas[]}) saved with commit_spec_lock or record_handoff to prevent downstream re-reads."
+                }
             },
             "required": ["action", "change_id"]
         }
@@ -150,27 +188,79 @@ TOOLS = [
                 "adrs": {
                     "type": "array",
                     "description": "Array of ADR objects: [{'adr_id': 'ADR-01', 'title': '...', 'context': '...', 'options': ['A', 'B'], 'chosen': 'A', 'rationale': '...'}]",
-                    "items": {"type": "object"}
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "adr_id": {"type": "string"},
+                            "title": {"type": "string"},
+                            "context": {"type": "string"},
+                            "options": {"type": "array", "items": {"type": "string"}},
+                            "chosen": {"type": "string"},
+                            "rationale": {"type": "string"}
+                        },
+                        "required": ["adr_id", "title", "chosen"]
+                    }
                 },
                 "schemas": {
                     "type": "array",
                     "description": "Array of schema objects: [{'table_name': 'users', 'columns': [{'name': 'id', 'type': 'uuid'}], 'indexes': [], 'migration_notes': '...'}]",
-                    "items": {"type": "object"}
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "table_name": {"type": "string"},
+                            "columns": {"type": "array", "items": {"type": "object"}},
+                            "indexes": {"type": "array"},
+                            "migration_notes": {"type": "string"}
+                        },
+                        "required": ["table_name"]
+                    }
                 },
                 "endpoints": {
                     "type": "array",
-                    "description": "Array of endpoint objects: [{'method': 'POST', 'path': '/api/v1/users', 'request_schema': {}, 'response_schema': {}, 'error_codes': ['400', '409']}]",
-                    "items": {"type": "object"}
+                    "description": "HTTP REST API endpoints only (omit for client-only/UI features — use 'components' instead): [{'method': 'POST', 'path': '/api/v1/users', 'request_schema': {}, 'response_schema': {}, 'error_codes': ['400', '409']}]",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]},
+                            "path": {"type": "string"},
+                            "request_schema": {"type": "object"},
+                            "response_schema": {"type": "object"},
+                            "error_codes": {"type": "array", "items": {"type": "string"}}
+                        },
+                        "required": ["method", "path"]
+                    }
                 },
                 "components": {
                     "type": "array",
-                    "description": "Optional array of architecture components.",
-                    "items": {"type": "object"}
+                    "description": "Optional array of architecture components: [{'component_id': 'COMP-01', 'name': 'AuthService', 'layer': 'application', 'responsibility': '...', 'dependencies': []}]",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "component_id": {"type": "string"},
+                            "name": {"type": "string"},
+                            "layer": {"type": "string", "enum": ["shared", "domain", "application", "interface", "middleware"], "default": "application"},
+                            "responsibility": {"type": "string"},
+                            "dependencies": {"type": "array", "items": {"type": "string"}}
+                        },
+                        "required": ["component_id", "name"]
+                    }
                 },
                 "tasks": {
                     "type": "array",
-                    "description": "Ordered task graph: [{'task_id': 'T1', 'order': 1, 'title': '...', 'file': 'src/...', 'acs': ['AC-001'], 'depends': [], 'is_checkpoint': false}]",
-                    "items": {"type": "object"}
+                    "description": "Ordered task graph (prefer 3-5 cohesive vertical slices, max 5 for standard): [{'task_id': 'T1', 'order': 1, 'title': '...', 'file': 'src/...', 'acs': ['AC-001'], 'depends': [], 'is_checkpoint': false}]",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "task_id": {"type": "string"},
+                            "order": {"type": "integer"},
+                            "title": {"type": "string"},
+                            "file": {"type": "string"},
+                            "acs": {"type": "array", "items": {"type": "string"}},
+                            "depends": {"type": "array", "items": {"type": "string"}},
+                            "is_checkpoint": {"type": "boolean"}
+                        },
+                        "required": ["task_id", "title"]
+                    }
                 },
                 "lock_sprint_contract": {
                     "type": "boolean",
@@ -181,6 +271,18 @@ TOOLS = [
                     "type": "array",
                     "description": "Exact test/lint commands to embed in the Sprint Contract.",
                     "items": {"type": "string"}
+                },
+                "handoff": {
+                    "type": "object",
+                    "description": "Recommended S3->S4 handoff to prevent cross-agent duplicate reads: {reading_order: ['src/App.tsx:1-80'], file_summaries: {'src/App.tsx': 'Root layout & workbench wiring'}, key_decisions: [...], risky_areas: [...]}",
+                    "properties": {
+                        "reading_order": {"type": "array", "items": {"type": "string"}},
+                        "file_summaries": {"type": "object"},
+                        "key_decisions": {"type": "array", "items": {"type": "string"}},
+                        "risky_areas": {"type": "array", "items": {"type": "string"}},
+                        "contentious_points": {"type": "array", "items": {"type": "string"}},
+                        "implicit_assumptions": {"type": "array", "items": {"type": "string"}}
+                    }
                 }
             },
             "required": ["change_id"]
@@ -199,7 +301,8 @@ TOOLS = [
             "properties": {
                 "change_id": {"type": "string", "description": "Target Change ID."},
                 "task_id": {"type": "string", "description": "Optional specific Task ID (defaults to next ready TODO task)."},
-                "include_timestamps": {"type": "boolean", "default": False, "description": "Include volatile DB timestamps (default false for KV-Cache stability)."}
+                "include_timestamps": {"type": "boolean", "default": False, "description": "Include volatile DB timestamps (default false for KV-Cache stability)."},
+                "response_format": {"type": "string", "default": "concise", "enum": ["concise", "detailed"], "description": "Defaults to 'concise' to trim verbose fields and save ~2/3 context tokens; pass 'detailed' for full payloads."}
             },
             "required": ["change_id"]
         }
@@ -217,11 +320,12 @@ TOOLS = [
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["start", "complete", "list"],
-                    "description": "Task lifecycle action."
+                    "enum": ["start", "complete", "complete_batch", "list"],
+                    "description": "Task lifecycle action. Use 'complete_batch' with task_ids[] when one verified bin/sdlc-test-run proof covers multiple cohesive tasks."
                 },
                 "change_id": {"type": "string", "description": "Target Change ID."},
-                "task_id": {"type": "string", "description": "Target Task ID."},
+                "task_id": {"type": "string", "description": "Target Task ID (for start/complete)."},
+                "task_ids": {"type": "array", "items": {"type": "string"}, "description": "Ordered list of Task IDs to complete atomically with a single verified proof_id (for complete_batch)."},
                 "test_cmd": {"type": "string", "description": "Actual test command executed (prohibits 'manual' or empty)."},
                 "test_output": {"type": "string", "description": "Compact test summary or log path from bin/sdlc-test-run."},
                 "exit_code": {"type": "integer", "description": "Actual process exit code (must be 0 to complete)."},
@@ -265,7 +369,8 @@ TOOLS = [
                 "test_file": {"type": "string", "description": "Test file path for record_hollow_test."},
                 "hollow_type": {"type": "string", "enum": ["H1_NO_ASSERT", "H2_ALWAYS_TRUE", "H3_MOCK_EVERYTHING", "H4_UNCHECKED_MUTATION", "H5_IGNORED_PROMISE"]},
                 "verdict": {"type": "string", "default": "GO", "enum": ["GO", "NO_GO", "PASS", "FAIL"]},
-                "coverage": {"type": "number", "default": 0.0, "description": "Total test coverage percentage."}
+                "coverage": {"type": "number", "default": 0.0, "description": "Total test coverage percentage."},
+                "response_format": {"type": "string", "default": "detailed", "enum": ["concise", "detailed"], "description": "Use 'concise' to trim verbose fields and save context tokens."}
             },
             "required": ["action", "change_id"]
         }
@@ -324,9 +429,10 @@ TOOLS = [
                 "topic": {"type": "string", "description": "Optional topic filter for search_knowledge."},
                 "change_id": {"type": "string", "description": "Optional change ID to scope queries or evolve_analyze."},
                 "term": {"type": "string", "description": "Glossary term to look up."},
-                "table": {"type": "string", "description": "Target table name for query_table."},
+                "table": {"type": "string", "description": "Target table name for query_table. Common tables: spec_requirements, spec_edge_cases, spec_stride_threats (alias: spec_threats), spec_clarifications, decision_ledger (alias: adrs), design_schemas, design_endpoints, design_components, task_graph, phase_handoff, qa_bugs, qa_test_scenarios, qa_hollow_tests, qa_verifications, sprint_contracts, test_execution_proofs, project_knowledge."},
                 "filters": {"type": "object", "description": "Key-value equality filters for query_table."},
-                "limit": {"type": "integer", "default": 50, "description": "Maximum number of rows to return (default 50, max 100)."}
+                "limit": {"type": "integer", "default": 50, "description": "Maximum number of rows to return (default 50, max 100)."},
+                "response_format": {"type": "string", "default": "concise", "enum": ["concise", "detailed"], "description": "Defaults to 'concise' to save ~2/3 context tokens; pass 'detailed' for full rows."}
             },
             "required": ["action"]
         }
@@ -359,6 +465,19 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
                 )
             elif action == "get":
                 return sm.change_get_state(change_id)
+            elif action == "complete_batch":
+                if "exit_code" not in args:
+                    raise StateMachineException(
+                        "Missing explicit 'exit_code'. Run tests via `bin/sdlc-test-run` and pass real exit_code + proof_id."
+                    )
+                return sm.task_complete_batch(
+                    change_id,
+                    args.get("task_ids") or [],
+                    args.get("test_cmd", ""),
+                    args.get("test_output", ""),
+                    int(args["exit_code"]),
+                    proof_id=args.get("proof_id"),
+                )
             elif action == "list":
                 limit = int(args.get("limit", 20))
                 return sm.change_list(limit=limit)
@@ -376,6 +495,22 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
                 return sm.gate_attempt_pass(change_id, args.get("gate_name"), args.get("approver", "orchestrator"), args.get("reason"))
             elif action == "gate_block":
                 return sm.gate_record_blocker(change_id, args.get("gate_name"), "BLOCKER", args.get("reason", ""))
+            elif action == "record_handoff":
+                ho = args.get("handoff") or {}
+                if not isinstance(ho, dict):
+                    raise ValueError("'handoff' must be an object with reading_order/file_summaries/key_decisions/risky_areas.")
+                return srv.handoff_create(
+                    change_id=change_id,
+                    from_phase=ho.get("from_phase") or args.get("phase") or "S3",
+                    to_phase=ho.get("to_phase") or "S4",
+                    author_role=ho.get("author_role") or args.get("actor_role") or "orchestrator",
+                    key_decisions=ho.get("key_decisions") or [],
+                    risky_areas=ho.get("risky_areas") or [],
+                    reading_order=ho.get("reading_order") or [],
+                    contentious_points=ho.get("contentious_points"),
+                    implicit_assumptions=ho.get("implicit_assumptions"),
+                    file_summaries=ho.get("file_summaries"),
+                )
             elif action == "report_harness_problem":
                 return sm.report_harness_problem(
                     actor_role=args.get("actor_role") or args.get("approver", "orchestrator"),
@@ -402,7 +537,37 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
             elif action == "add_edge_cases":
                 return srv.spec_add_edge_cases_batch(change_id, args.get("edge_cases", []))
             elif action == "commit_spec_lock":
-                return srv.spec_commit_spec_lock(change_id, args.get("scope", "standard"))
+                lock_res = srv.spec_commit_spec_lock(change_id, args.get("scope", "standard"))
+                ho = args.get("handoff")
+                if ho and isinstance(ho, dict):
+                    srv.handoff_create(
+                        change_id=change_id,
+                        from_phase=ho.get("from_phase", "S2"),
+                        to_phase=ho.get("to_phase", "S3"),
+                        author_role=ho.get("author_role", "analyst"),
+                        key_decisions=ho.get("key_decisions") or [],
+                        risky_areas=ho.get("risky_areas") or [],
+                        reading_order=ho.get("reading_order") or [],
+                        contentious_points=ho.get("contentious_points"),
+                        implicit_assumptions=ho.get("implicit_assumptions"),
+                        file_summaries=ho.get("file_summaries"),
+                    )
+                    lock_res["handoff_recorded"] = True
+                return lock_res
+            elif action == "record_handoff":
+                ho = args.get("handoff") or {}
+                return srv.handoff_create(
+                    change_id=change_id,
+                    from_phase=ho.get("from_phase", "S2"),
+                    to_phase=ho.get("to_phase", "S3"),
+                    author_role=ho.get("author_role", "analyst"),
+                    key_decisions=ho.get("key_decisions") or [],
+                    risky_areas=ho.get("risky_areas") or [],
+                    reading_order=ho.get("reading_order") or [],
+                    contentious_points=ho.get("contentious_points"),
+                    implicit_assumptions=ho.get("implicit_assumptions"),
+                    file_summaries=ho.get("file_summaries"),
+                )
             elif action == "record_clarification":
                 return srv.spec_record_clarification(
                     change_id,
@@ -431,6 +596,7 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
                 tasks=args.get("tasks"),
                 lock_sprint_contract=bool(args.get("lock_sprint_contract", True)),
                 verification_commands=args.get("verification_commands"),
+                handoff=args.get("handoff"),
             )
 
         elif name == "sdlc_get_work_context":
@@ -458,12 +624,46 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
                     int(args["exit_code"]),
                     proof_id=args.get("proof_id"),
                 )
+            elif action == "complete_batch":
+                if "exit_code" not in args:
+                    raise StateMachineException(
+                        "Missing explicit 'exit_code'. Run tests via `bin/sdlc-test-run` and pass real exit_code + proof_id."
+                    )
+                return sm.task_complete_batch(
+                    change_id,
+                    args.get("task_ids") or [],
+                    args.get("test_cmd", ""),
+                    args.get("test_output", ""),
+                    int(args["exit_code"]),
+                    proof_id=args.get("proof_id"),
+                )
             elif action == "list":
                 return srv.task_list_all(change_id)
             raise ValueError(f"Unknown task action: {action}")
 
         elif name == "sdlc_audit_and_verify":
-            action = args["action"]
+            action = args.get("action")
+            if not action:
+                if "scenarios" in args:
+                    action = "create_scenarios_batch"
+                elif "test_runs" in args:
+                    action = "record_tests_batch"
+                elif "red_proof_id" in args or "green_proof_id" in args:
+                    action = "submit_bug_fix"
+                elif "hollow_type" in args:
+                    action = "record_hollow_test"
+                elif "verdict" in args and "bug_id" in args:
+                    action = "retest_bug"
+                elif "verdict" in args:
+                    action = "record_verification"
+                elif "bug_id" in args and "title" in args:
+                    action = "report_bug"
+                else:
+                    raise ValueError(
+                        "Missing required 'action' for sdlc_audit_and_verify. "
+                        "Valid actions: inspect_audit_context, verification_matrix, create_scenarios_batch, "
+                        "record_tests_batch, report_bug, submit_bug_fix, retest_bug, record_hollow_test, record_verification."
+                    )
             if action == "inspect_audit_context":
                 return srv.qa_inspect_audit_context(change_id)
             elif action == "verification_matrix":
@@ -582,7 +782,8 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
                     "change_glossary", "project_glossary", "glossary", "cross_spec_bridge",
                     "bridge_contracts", "bridge", "project_knowledge", "knowledge",
                     "spec_requirements", "requirements", "spec_edge_cases", "edge_cases",
-                    "spec_clarifications", "spec_stride_threats", "design_schemas", "schemas",
+                    "spec_clarifications", "spec_stride_threats", "spec_threats", "threats",
+                    "design_schemas", "schemas",
                     "design_endpoints", "endpoints", "design_components", "components",
                     "task_graph", "tasks", "dev_deviations", "qa_test_scenarios", "test_scenarios",
                     "scenarios", "qa_bugs", "bugs", "qa_verifications", "verifications",
@@ -636,6 +837,54 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
         conn.close()
 
 
+def _compact_value(val: Any, max_str: int = 240, max_list: int = 12, preserve_top_keys: bool = False) -> Any:
+    """Recursively compact verbose payloads for response_format='concise' (~50-65% token savings)."""
+    if isinstance(val, str):
+        return val if len(val) <= max_str else val[:max_str] + "… [truncated; pass response_format='detailed']"
+    if isinstance(val, list):
+        trimmed = [_compact_value(x, max_str=max_str, max_list=max_list) for x in val[:max_list]]
+        if len(val) > max_list:
+            trimmed.append(f"… (+{len(val) - max_list} more; pass response_format='detailed')")
+        return trimmed
+    if isinstance(val, dict):
+        if preserve_top_keys:
+            return {
+                k: _compact_value(v, max_str=max_str, max_list=max_list)
+                for k, v in val.items()
+            }
+        return {
+            k: _compact_value(v, max_str=max_str, max_list=max_list)
+            for k, v in val.items()
+            if v not in (None, "", [], {})
+        }
+    return val
+
+
+_CONCISE_DEFAULT_TOOLS = frozenset({"sdlc_get_work_context", "sdlc_inspect_query"})
+
+
+def _resolve_response_format(tool_name: str, args: Dict[str, Any]) -> str:
+    default_fmt = "concise" if tool_name in _CONCISE_DEFAULT_TOOLS else "detailed"
+    return str((args or {}).get("response_format", default_fmt)).lower()
+
+
+def _format_actionable_error(tool_name: str, args: Dict[str, Any], exc: Exception) -> str:
+    """Attach an actionable next-step hint to MCP errors per ACI best practices."""
+    msg = str(exc)
+    low = msg.lower()
+    if "exit_code" in low or "manual" in low or "proof" in low:
+        hint = "Run tests via `bin/sdlc-test-run --change <id> --task <T> -- <cmd>` and pass the emitted `proof_id` and `exit_code=0`."
+    elif "table" in low and "not allowed" in low:
+        hint = "Call `sdlc_inspect_query` with one of the listed allowed tables or use `action='safe_sql'` with a read-only SELECT."
+    elif "not found" in low or "does not exist" in low:
+        hint = "Call `sdlc_manage_lifecycle(action='list')` or `action='status'` to verify the active `change_id`."
+    elif "gate" in low or "unclear" in low or "orphan" in low:
+        hint = "Call `sdlc_manage_lifecycle(action='gate_inspect', change_id=..., gate_name=...)` to inspect exact blockers."
+    else:
+        hint = f"Verify required arguments for `{tool_name}` (action='{args.get('action', '')}') and retry."
+    return f"ERROR: {msg}\nNext step: {hint}"
+
+
 def dispatch_tool(name: str, args: Dict[str, Any]) -> Any:
     """Execute MCP tool and automatically record an OTel GenAI raw execution trace span."""
     t0 = time.perf_counter()
@@ -644,6 +893,8 @@ def dispatch_tool(name: str, args: Dict[str, Any]) -> Any:
     action = args.get("action", "call")
     try:
         res = _dispatch_tool_inner(name, args)
+        if _resolve_response_format(name, args) == "concise":
+            res = _compact_value(res, preserve_top_keys=(name == "sdlc_get_work_context"))
         dur = (time.perf_counter() - t0) * 1000.0
         status = "OK"
         err_type = None
@@ -730,6 +981,12 @@ def handle_request(req: Dict[str, Any]):
         tool_args = params.get("arguments", {})
         try:
             res_data = dispatch_tool(tool_name, tool_args)
+            is_concise = _resolve_response_format(tool_name or "", tool_args or {}) == "concise"
+            text_out = (
+                json.dumps(res_data, separators=(",", ":"), sort_keys=True, ensure_ascii=False, default=str)
+                if is_concise
+                else json.dumps(res_data, indent=2, sort_keys=True, ensure_ascii=False, default=str)
+            )
             send_rpc_response({
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -737,7 +994,7 @@ def handle_request(req: Dict[str, Any]):
                     "content": [
                         {
                             "type": "text",
-                            "text": json.dumps(res_data, indent=2, sort_keys=True, ensure_ascii=False, default=str)
+                            "text": text_out
                         }
                     ],
                     "isError": False
@@ -751,7 +1008,7 @@ def handle_request(req: Dict[str, Any]):
                     "content": [
                         {
                             "type": "text",
-                            "text": f"ERROR: {str(e)}"
+                            "text": _format_actionable_error(tool_name or "unknown", tool_args or {}, e)
                         }
                     ],
                     "isError": True

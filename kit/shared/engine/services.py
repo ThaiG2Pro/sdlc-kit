@@ -53,23 +53,27 @@ class SDLCServices:
         risky_areas: List[str],
         reading_order: List[str],
         contentious_points: Optional[List[str]] = None,
-        implicit_assumptions: Optional[List[str]] = None
+        implicit_assumptions: Optional[List[str]] = None,
+        file_summaries: Optional[Dict[str, str]] = None,
+        commit: bool = True,
     ) -> Dict[str, Any]:
-        """Record an inter-phase baton handoff."""
+        """Record an inter-phase baton handoff (with optional file_summaries to curb cross-agent re-reads)."""
         self.conn.execute("""
             INSERT INTO phase_handoff (
                 change_id, from_phase, to_phase, author_role,
-                key_decisions, contentious_points, implicit_assumptions, risky_areas, reading_order
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                key_decisions, contentious_points, implicit_assumptions, risky_areas, reading_order, file_summaries
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """, (
             change_id, from_phase, to_phase, author_role,
-            json.dumps(key_decisions),
+            json.dumps(key_decisions or []),
             json.dumps(contentious_points or []),
             json.dumps(implicit_assumptions or []),
-            json.dumps(risky_areas),
-            json.dumps(reading_order)
+            json.dumps(risky_areas or []),
+            json.dumps(reading_order or []),
+            json.dumps(file_summaries or {}, sort_keys=True),
         ))
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
         return {"change_id": change_id, "from_phase": from_phase, "to_phase": to_phase, "status": "CREATED"}
 
     def handoff_get_latest(self, change_id: str) -> Optional[Dict[str, Any]]:
@@ -79,11 +83,14 @@ class SDLCServices:
         if not row:
             return None
         res = dict(row)
-        for field in ("key_decisions", "contentious_points", "implicit_assumptions", "risky_areas", "reading_order"):
-            try:
-                res[field] = json.loads(res[field])
-            except Exception:
-                pass
+        for field in ("key_decisions", "contentious_points", "implicit_assumptions", "risky_areas", "reading_order", "file_summaries"):
+            if field in res and isinstance(res[field], str):
+                try:
+                    res[field] = json.loads(res[field])
+                except Exception:
+                    pass
+        if res.get("file_summaries") is None:
+            res["file_summaries"] = {}
         return res
 
     def handoff_get_reading_order(self, change_id: str) -> List[str]:
@@ -107,13 +114,28 @@ class SDLCServices:
         reasoning: str,
         rejected_alternatives: Optional[str] = None,
         phase: str = "S3",
-        author: str = "architect"
+        author: str = "architect",
+        commit: bool = True,
     ) -> Dict[str, Any]:
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT change_id FROM decision_ledger WHERE decision_id = ?;", (decision_id,))
+        existing = cursor.fetchone()
+        if existing and existing["change_id"] != change_id:
+            raise SDLCServiceException(
+                f"Decision ID '{decision_id}' already belongs to change '{existing['change_id']}'. Use a change-scoped ID."
+            )
         self.conn.execute("""
             INSERT INTO decision_ledger (decision_id, change_id, type, decision, reasoning, rejected_alternatives, phase, author)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(decision_id) DO UPDATE SET
+                type = excluded.type,
+                decision = excluded.decision,
+                reasoning = excluded.reasoning,
+                rejected_alternatives = excluded.rejected_alternatives,
+                status = 'ACTIVE';
         """, (decision_id, change_id, type, decision, reasoning, rejected_alternatives, phase, author))
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
         return {"decision_id": decision_id, "status": "RECORDED"}
 
     def decision_list(self, change_id: str, type: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -502,7 +524,7 @@ class SDLCServices:
     # =========================================================================
     # DOMAIN 7: TECHNICAL DESIGN & CONTRACTS (Architect S3)
     # =========================================================================
-    def design_add_adr(self, change_id: str, adr_id: str, title: str, context: str, options: List[str], chosen: str, rationale: str) -> Dict[str, Any]:
+    def design_add_adr(self, change_id: str, adr_id: str, title: str, context: str, options: List[str], chosen: str, rationale: str, commit: bool = True) -> Dict[str, Any]:
         if len(options) < 2:
             raise SDLCServiceException("ADR hard rule violated: at least 2 options must be considered.")
 
@@ -510,7 +532,7 @@ class SDLCServices:
         reasoning_text = f"Context: {context}. Rationale: {rationale}"
         rejected_text = json.dumps([opt for opt in options if opt != chosen])
 
-        return self.decision_record(change_id, adr_id, type="design", decision=decision_text, reasoning=reasoning_text, rejected_alternatives=rejected_text)
+        return self.decision_record(change_id, adr_id, type="design", decision=decision_text, reasoning=reasoning_text, rejected_alternatives=rejected_text, commit=commit)
 
     def design_list_adrs(self, change_id: str, status: Optional[str] = None) -> List[Dict[str, Any]]:
         return self.decision_list(change_id, type="design")
@@ -518,7 +540,7 @@ class SDLCServices:
     def design_get_adr(self, adr_id: str) -> Optional[Dict[str, Any]]:
         return self.decision_get(adr_id)
 
-    def design_set_schema(self, change_id: str, table_name: str, columns: List[Dict], indexes: Optional[List] = None, notes: Optional[str] = None) -> Dict[str, Any]:
+    def design_set_schema(self, change_id: str, table_name: str, columns: List[Dict], indexes: Optional[List] = None, notes: Optional[str] = None, commit: bool = True) -> Dict[str, Any]:
         col_str = json.dumps(columns)
         idx_str = json.dumps(indexes or [])
         self.conn.execute("""
@@ -529,7 +551,8 @@ class SDLCServices:
                 indexes_json = excluded.indexes_json,
                 migration_notes = excluded.migration_notes;
         """, (change_id, table_name, col_str, idx_str, notes))
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
         return {"table_name": table_name, "status": "STORED"}
 
     def design_get_schema(self, change_id: str, table_name: str) -> Optional[Dict[str, Any]]:
@@ -551,7 +574,7 @@ class SDLCServices:
         cursor.execute("SELECT table_name, status, migration_notes FROM design_schemas WHERE change_id = ?;", (change_id,))
         return [dict(r) for r in cursor.fetchall()]
 
-    def design_set_endpoint(self, change_id: str, method: str, path: str, req_schema: Optional[Dict] = None, res_schema: Optional[Dict] = None, errors: Optional[List] = None) -> Dict[str, Any]:
+    def design_set_endpoint(self, change_id: str, method: str, path: str, req_schema: Optional[Dict] = None, res_schema: Optional[Dict] = None, errors: Optional[List] = None, commit: bool = True) -> Dict[str, Any]:
         self.conn.execute("""
             INSERT INTO design_endpoints (change_id, method, path, request_schema_json, response_schema_json, error_codes_json, status)
             VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE')
@@ -560,7 +583,8 @@ class SDLCServices:
                 response_schema_json = excluded.response_schema_json,
                 error_codes_json = excluded.error_codes_json;
         """, (change_id, method.upper(), path, json.dumps(req_schema or {}), json.dumps(res_schema or {}), json.dumps(errors or [])))
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
         return {"method": method.upper(), "path": path, "status": "STORED"}
 
     def design_get_endpoint(self, change_id: str, method: str, path: str) -> Optional[Dict[str, Any]]:
@@ -582,14 +606,32 @@ class SDLCServices:
         cursor.execute("SELECT id, method, path, status FROM design_endpoints WHERE change_id = ?;", (change_id,))
         return [dict(r) for r in cursor.fetchall()]
 
-    def design_add_component(self, change_id: str, component_id: str, name: str, layer: str, responsibility: str, deps: Optional[List[str]] = None) -> Dict[str, Any]:
+    @staticmethod
+    def _normalize_component_layer(raw: Optional[str]) -> str:
+        valid = {"shared", "domain", "application", "interface", "middleware"}
+        c = str(raw or "application").lower().strip()
+        if c in valid:
+            return c
+        if any(k in c for k in ("ui", "view", "page", "component", "ctrl", "controller", "route", "api")):
+            return "interface"
+        if any(k in c for k in ("model", "entity", "state", "core")):
+            return "domain"
+        if any(k in c for k in ("util", "helper", "common", "type", "style")):
+            return "shared"
+        if any(k in c for k in ("hook", "guard", "auth", "filter", "interceptor")):
+            return "middleware"
+        return "application"
+
+    def design_add_component(self, change_id: str, component_id: str, name: str, layer: str, responsibility: str, deps: Optional[List[str]] = None, commit: bool = True) -> Dict[str, Any]:
+        norm_layer = self._normalize_component_layer(layer)
         self.conn.execute("""
             INSERT INTO design_components (component_id, change_id, name, layer, responsibility, dependencies_json)
             VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(component_id) DO UPDATE SET responsibility = excluded.responsibility, dependencies_json = excluded.dependencies_json;
-        """, (component_id, change_id, name, layer, responsibility, json.dumps(deps or [])))
-        self.conn.commit()
-        return {"component_id": component_id, "name": name}
+            ON CONFLICT(component_id) DO UPDATE SET name = excluded.name, layer = excluded.layer, responsibility = excluded.responsibility, dependencies_json = excluded.dependencies_json;
+        """, (component_id, change_id, name, norm_layer, responsibility, json.dumps(deps or [])))
+        if commit:
+            self.conn.commit()
+        return {"component_id": component_id, "name": name, "layer": norm_layer}
 
     def design_list_components(self, change_id: str) -> List[Dict[str, Any]]:
         cursor = self.conn.cursor()
@@ -1215,6 +1257,7 @@ class SDLCServices:
                 "requirements": [],
                 "handoff": {
                     "reading_order": handoff.get("reading_order", []),
+                    "file_summaries": handoff.get("file_summaries", {}),
                     "risky_areas": handoff.get("risky_areas", []),
                     "contentious_points": handoff.get("contentious_points", [])
                 },
@@ -1255,6 +1298,7 @@ class SDLCServices:
             "requirements": requirements,
             "handoff": {
                 "reading_order": handoff.get("reading_order", []),
+                "file_summaries": handoff.get("file_summaries", {}),
                 "risky_areas": handoff.get("risky_areas", []),
                 "contentious_points": handoff.get("contentious_points", [])
             },
@@ -1296,8 +1340,9 @@ class SDLCServices:
         cursor.execute("SELECT * FROM qa_hollow_tests WHERE change_id = ?;", (change_id,))
         hollow_tests = [dict(r) for r in cursor.fetchall()]
 
-        # 4. Risky areas from handoff
-        risky_areas = self.handoff_get_risky_areas(change_id)
+        # 4. Latest handoff (reading_order + file_summaries + risky_areas)
+        handoff = self.handoff_get_latest(change_id) or {}
+        risky_areas = handoff.get("risky_areas", [])
 
         # 5. QA Gate inspection
         try:
@@ -1314,6 +1359,12 @@ class SDLCServices:
             "verification_matrix": matrix,
             "open_bugs": open_bugs,
             "hollow_tests": hollow_tests,
+            "handoff": {
+                "reading_order": handoff.get("reading_order", []),
+                "file_summaries": handoff.get("file_summaries", {}),
+                "key_decisions": handoff.get("key_decisions", []),
+                "risky_areas": risky_areas,
+            },
             "risky_areas": risky_areas,
             "sprint_contract": self.sprint_contract_get(change_id),
             "memory_digest": self.memory_get_injected_digest("qa", limit=5),
@@ -1421,94 +1472,124 @@ class SDLCServices:
         tasks: Optional[List[Dict[str, Any]]] = None,
         lock_sprint_contract: bool = True,
         verification_commands: Optional[List[str]] = None,
+        handoff: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
-        Chunky S3 Architect bundle: atomically persists ADRs, DB schemas, API endpoints,
-        components, task graph, and locks the Sprint Contract in a single MCP call.
+        Chunky S3 Architect bundle: truly atomically persists ADRs, DB schemas, API endpoints,
+        components, task graph, optional S3->S4 phase_handoff (reading_order + file_summaries),
+        and locks the Sprint Contract in a single rollback-safe transaction.
         """
         adr_cnt = 0
-        for a in (adrs or []):
-            opts = a.get("options") or [a.get("chosen", "Chosen"), "Alternative rejected"]
-            if len(opts) < 2:
-                opts = list(opts) + ["Alternative rejected"]
-            self.design_add_adr(
-                change_id=change_id,
-                adr_id=a["adr_id"],
-                title=a.get("title", a["adr_id"]),
-                context=a.get("context", ""),
-                options=opts,
-                chosen=a.get("chosen", a.get("decision", opts[0])),
-                rationale=a.get("rationale", ""),
-            )
-            adr_cnt += 1
-
         schema_cnt = 0
-        for s in (schemas or []):
-            tname = s.get("table_name") or s.get("table") or s.get("entity")
-            if not tname:
-                raise SDLCServiceException("Each schema entry requires 'table_name' (or 'entity').")
-            cols = s.get("columns") if s.get("columns") is not None else s.get("schema", [])
-            if isinstance(cols, dict):
-                cols = [{"name": k, "type": str(v)} for k, v in cols.items()]
-            self.design_set_schema(
-                change_id=change_id,
-                table_name=tname,
-                columns=cols if isinstance(cols, list) else [],
-                indexes=s.get("indexes"),
-                notes=s.get("migration_notes") or s.get("notes"),
-            )
-            schema_cnt += 1
-
         ep_cnt = 0
-        for e in (endpoints or []):
-            self.design_set_endpoint(
-                change_id=change_id,
-                method=e.get("method", "GET"),
-                path=e["path"],
-                req_schema=e.get("request_schema") or e.get("req_schema"),
-                res_schema=e.get("response_schema") or e.get("res_schema"),
-                errors=e.get("error_codes") or e.get("errors"),
-            )
-            ep_cnt += 1
-
         comp_cnt = 0
-        for c in (components or []):
-            self.design_add_component(
-                change_id=change_id,
-                component_id=c["component_id"],
-                name=c.get("name", c["component_id"]),
-                layer=c.get("layer", "application"),
-                responsibility=c.get("responsibility", ""),
-                deps=c.get("dependencies") or c.get("deps"),
-            )
-            comp_cnt += 1
-
         task_cnt = 0
-        for idx, t in enumerate(tasks or [], start=1):
-            tid = t["task_id"]
-            order_idx = int(t.get("order", t.get("order_index", idx)))
-            tfile = t.get("file") or t.get("target_file")
-            if not tfile:
-                raise SDLCServiceException(f"Task '{tid}' is missing required 'file' / 'target_file'.")
-            acs = t.get("mapped_acs") or t.get("acs") or []
-            deps = t.get("depends_on") or t.get("depends") or []
-            is_cp = 1 if t.get("is_checkpoint", False) else 0
-            self.conn.execute("""
-                INSERT INTO task_graph (
-                    task_id, change_id, order_index, title, target_file,
-                    mapped_acs_json, depends_on_json, is_checkpoint, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'TODO')
-                ON CONFLICT(task_id) DO UPDATE SET
-                    order_index = excluded.order_index,
-                    title = excluded.title,
-                    target_file = excluded.target_file,
-                    mapped_acs_json = excluded.mapped_acs_json,
-                    depends_on_json = excluded.depends_on_json,
-                    is_checkpoint = excluded.is_checkpoint;
-            """, (tid, change_id, order_idx, t.get("title", tid), tfile, json.dumps(acs), json.dumps(deps), is_cp))
-            task_cnt += 1
+        handoff_recorded = False
 
-        self.conn.commit()
+        try:
+            for a in (adrs or []):
+                opts = a.get("options") or [a.get("chosen", "Chosen"), "Alternative rejected"]
+                if len(opts) < 2:
+                    opts = list(opts) + ["Alternative rejected"]
+                self.design_add_adr(
+                    change_id=change_id,
+                    adr_id=a["adr_id"],
+                    title=a.get("title", a["adr_id"]),
+                    context=a.get("context", ""),
+                    options=opts,
+                    chosen=a.get("chosen", a.get("decision", opts[0])),
+                    rationale=a.get("rationale", ""),
+                    commit=False,
+                )
+                adr_cnt += 1
+
+            for s in (schemas or []):
+                tname = s.get("table_name") or s.get("table") or s.get("entity")
+                if not tname:
+                    raise SDLCServiceException("Each schema entry requires 'table_name' (or 'entity').")
+                cols = s.get("columns") if s.get("columns") is not None else s.get("schema", [])
+                if isinstance(cols, dict):
+                    cols = [{"name": k, "type": str(v)} for k, v in cols.items()]
+                self.design_set_schema(
+                    change_id=change_id,
+                    table_name=tname,
+                    columns=cols if isinstance(cols, list) else [],
+                    indexes=s.get("indexes"),
+                    notes=s.get("migration_notes") or s.get("notes"),
+                    commit=False,
+                )
+                schema_cnt += 1
+
+            for e in (endpoints or []):
+                self.design_set_endpoint(
+                    change_id=change_id,
+                    method=e.get("method", "GET"),
+                    path=e["path"],
+                    req_schema=e.get("request_schema") or e.get("req_schema"),
+                    res_schema=e.get("response_schema") or e.get("res_schema"),
+                    errors=e.get("error_codes") or e.get("errors"),
+                    commit=False,
+                )
+                ep_cnt += 1
+
+            for idx, c in enumerate(components or [], start=1):
+                cid = c.get("component_id") or c.get("id") or f"COMP-{idx:02d}"
+                self.design_add_component(
+                    change_id=change_id,
+                    component_id=cid,
+                    name=c.get("name", cid),
+                    layer=c.get("layer", "application"),
+                    responsibility=c.get("responsibility", ""),
+                    deps=c.get("dependencies") or c.get("deps"),
+                    commit=False,
+                )
+                comp_cnt += 1
+
+            for idx, t in enumerate(tasks or [], start=1):
+                tid = t["task_id"]
+                order_idx = int(t.get("order", t.get("order_index", idx)))
+                tfile = t.get("file") or t.get("target_file")
+                if not tfile:
+                    raise SDLCServiceException(f"Task '{tid}' is missing required 'file' / 'target_file'.")
+                acs = t.get("mapped_acs") or t.get("acs") or []
+                deps = t.get("depends_on") or t.get("depends") or []
+                is_cp = 1 if t.get("is_checkpoint", False) else 0
+                self.conn.execute("""
+                    INSERT INTO task_graph (
+                        task_id, change_id, order_index, title, target_file,
+                        mapped_acs_json, depends_on_json, is_checkpoint, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'TODO')
+                    ON CONFLICT(task_id) DO UPDATE SET
+                        order_index = excluded.order_index,
+                        title = excluded.title,
+                        target_file = excluded.target_file,
+                        mapped_acs_json = excluded.mapped_acs_json,
+                        depends_on_json = excluded.depends_on_json,
+                        is_checkpoint = excluded.is_checkpoint;
+                """, (tid, change_id, order_idx, t.get("title", tid), tfile, json.dumps(acs), json.dumps(deps), is_cp))
+                task_cnt += 1
+
+            if handoff and isinstance(handoff, dict):
+                self.handoff_create(
+                    change_id=change_id,
+                    from_phase=handoff.get("from_phase", "S3"),
+                    to_phase=handoff.get("to_phase", "S4"),
+                    author_role=handoff.get("author_role", "architect"),
+                    key_decisions=handoff.get("key_decisions") or [],
+                    risky_areas=handoff.get("risky_areas") or [],
+                    reading_order=handoff.get("reading_order") or [],
+                    contentious_points=handoff.get("contentious_points"),
+                    implicit_assumptions=handoff.get("implicit_assumptions"),
+                    file_summaries=handoff.get("file_summaries"),
+                    commit=False,
+                )
+                handoff_recorded = True
+
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
         contract_res = None
         if lock_sprint_contract and (task_cnt > 0 or self.task_list_all(change_id)):
             contract_res = self.sprint_contract_lock(
@@ -1521,6 +1602,7 @@ class SDLCServices:
             "change_id": change_id,
             "components_recorded": comp_cnt,
             "endpoints_recorded": ep_cnt,
+            "handoff_recorded": handoff_recorded,
             "schemas_recorded": schema_cnt,
             "sprint_contract": contract_res,
             "status": "DESIGN_BUNDLE_RECORDED",
@@ -1779,13 +1861,53 @@ class SDLCServices:
         packet["evidence_packet_file"] = packet_path
         return packet
 
-    def evolve_validate_proposal(self, proposal_text: str, change_id: Optional[str] = None) -> Dict[str, Any]:
-        """Stage 3 Deterministic Gate: validates an LLM-authored evolution proposal against HarnessCompass Generalization Gate."""
+    @staticmethod
+    def check_delta_ledger(proposal_text: str) -> Dict[str, Any]:
+        """
+        ACE / SKILLREVISE Delta Evolution Guard:
+        Ensures full evolution proposals include a Replayable Evidence Card (citing raw trace
+        spans) and a Preserve Ledger (listing existing passing behaviors that must not regress)
+        to prevent brevity bias and context collapse.
+        """
+        missing: List[str] = []
+        low = (proposal_text or "").lower()
+        has_evidence = bool(re.search(r"evidence\s+card|raw\s+trace|\.sdlc/traces/", low))
+        has_preserve = bool(re.search(r"preserve\s+ledger|must\s+not\s+regress|preserved\s+invariants", low))
+        has_diff = bool(re.search(r"(^---\s|^@@\s|\`\`\`diff)", proposal_text or "", re.MULTILINE))
+        if not has_evidence:
+            missing.append("Missing Replayable Evidence Card citing raw trace span/file")
+        if not has_preserve:
+            missing.append("Missing Preserve Ledger listing existing passing behaviors to protect against brevity bias")
+        return {
+            "passed": len(missing) == 0,
+            "has_evidence_card": has_evidence,
+            "has_preserve_ledger": has_preserve,
+            "has_unified_diff": has_diff,
+            "missing": missing,
+        }
+
+    def evolve_validate_proposal(
+        self,
+        proposal_text: str,
+        change_id: Optional[str] = None,
+        require_delta_ledger: bool = False,
+    ) -> Dict[str, Any]:
+        """Stage 3 Deterministic Gate: validates an LLM-authored evolution proposal against HarnessCompass Generalization Gate and ACE/SKILLREVISE Preserve Ledger."""
         gate = self.check_generalization_gate(proposal_text, change_id=change_id)
+        delta_audit = self.check_delta_ledger(proposal_text)
+        passed = gate["passed"] and (delta_audit["passed"] if require_delta_ledger else True)
+        if not gate["passed"]:
+            status = "REJECTED_OVERFITTED"
+        elif require_delta_ledger and not delta_audit["passed"]:
+            status = "REJECTED_MISSING_DELTA_LEDGER"
+        else:
+            status = "PASSED_FOR_HUMAN_REVIEW"
         return {
             "change_id": change_id,
             "generalization_gate": gate,
-            "status": "PASSED_FOR_HUMAN_REVIEW" if gate["passed"] else "REJECTED_OVERFITTED",
+            "delta_audit": delta_audit,
+            "passed": passed,
+            "status": status,
         }
 
     def evolve_analyze_traces(

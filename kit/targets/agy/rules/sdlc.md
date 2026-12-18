@@ -1,9 +1,6 @@
-# SDLC Kit Core Rules (v3.0)
+# SDLC Kit — Antigravity Execution Guard (Complements AGENTS.md)
 
-1. **Code-Over-Docs Precedence (Xu & Wu Rule)**: When `context/*.md` or `docs/` contradicts live source code, follow the live source code and report the discrepancy — except blocks explicitly marked `[MIGRATION_TARGET]`.
-2. **Role Invariant**: Only `developer` writes product code (`src/**`, `app/**`, `lib/**`). Enforced deterministically by `PreToolUse` hooks.
-3. **Context Engine First**: All state, specs, Sprint Contracts, HMAC test proofs, and 4-layer memory live in SQLite via 8 chunky MCP `sdlc_*` tools (or `bin/sdlc-ctx`). Legacy Markdown baton files are retired.
-4. **Capability-Matched Speed (`model_tier: frontier-lean` default)**: For `scope=tiny` / `bugfix` / `hotfix`, run Prompt Chaining + Deterministic Gate (`bin/sdlc-test-run`) without unnecessary 4-role subagent overhead.
-5. **Anti-Self-Evaluation Bias**: Complete S4 tasks only with real `bin/sdlc-test-run` `proof_id` (`test_cmd="manual"` is blocked); require Forward/Reverse proof on bugfixes.
-6. **Secret & Engine Isolation**: Never read `.env*` secrets or internal harness paths (`.agents/engine/**`, `bin/sdlc-*`, `.sdlc/**`) from domain roles (enforced by `check-read-and-secrets.py`).
-7. **Human Supremacy**: Never self-answer high-risk clarifications, self-approve gates in interactive mode, or auto-apply evolution proposals without human sign-off.
+Follow all canonical invariants in root `AGENTS.md`. In Antigravity sessions, also observe:
+1. **Capability-Matched Fast Path (`model_tier: frontier-lean`)**: For `scope=tiny`, `bugfix`, or `hotfix`, prefer Prompt Chaining + Deterministic Gate (`bin/sdlc-test-run`) over spawning 4 sequential subagents.
+2. **Anti-Self-Evaluation Bias**: Complete S4 tasks only with a real `bin/sdlc-test-run` HMAC `proof_id` (`test_cmd="manual"` is rejected by the engine); require Forward/Reverse regression proof (`--verify-regression`) on every `bugfix`.
+3. **Unattended `/goal` Circuit-Breaker**: Cap `S4-FIX <-> S5` loops at `max_fix_loops: 3` and call `sdlc_manage_lifecycle(action="report_harness_problem", ...)` on environment or tool failures.

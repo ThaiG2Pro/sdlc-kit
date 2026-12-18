@@ -25,3 +25,21 @@ metadata:
 ## Gotchas
 - `httpx>=0.28` removed `AsyncClient(app=app)` in favor of `ASGITransport(app=app)`.
 - Override `get_db` via `app.dependency_overrides` and always clear overrides in fixture teardown to prevent cross-test leakage.
+## 3. Canonical Pattern (DON'T vs DO)
+**DON'T (deprecated httpx kwarg + hollow status-only check):**
+```python
+async with AsyncClient(app=app, base_url="http://test") as ac:
+    res = await ac.post("/orders", json={})
+    assert res.status_code == 201  # no DB assertion, no AC-ID
+```
+**DO (ASGITransport + AC-ID + DB persistence check):**
+```python
+async def test_ac_001_create_order_persists_row(async_client, db_session):
+    res = await async_client.post("/api/v1/orders", json={"amount": 100})
+    assert res.status_code == 201
+    assert await db_session.get(Order, res.json()["id"]) is not None
+```
+
+## Falsifiable Definition of Done
+1. `bin/sdlc-test-run --change "<id>" --task "<T>" --failfast -- pytest <path>` exits `0` with a real HMAC `proof_id`.
+2. `check_test_legality.py --paths <test_files>` exits `0` and all `app.dependency_overrides` are cleared on teardown.

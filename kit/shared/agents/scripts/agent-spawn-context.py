@@ -103,6 +103,10 @@ def main() -> int:
                 f"  Progress: tasks={done_cnt}/{tasks['total']} completed | "
                 f"reqs={report['requirements']['total']} | open_bugs={bugs_open} | blockers={blk_cnt}"
             )
+            ho = srv.handoff_get_latest(cid)
+            if ho and ho.get("reading_order"):
+                ro = ", ".join(str(x) for x in ho["reading_order"][:8])
+                print(f"  Handoff Reading Order ({ho.get('from_phase', '?')}->{ho.get('to_phase', '?')}): {ro}")
             if role in ("analyst", "architect", "developer", "qa", "intake", "onboarder"):
                 digest = srv.memory_get_injected_digest(role, limit=3)
                 if digest:

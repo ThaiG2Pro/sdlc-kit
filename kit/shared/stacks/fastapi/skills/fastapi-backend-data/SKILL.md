@@ -26,3 +26,20 @@ metadata:
 ## Gotchas
 - Accessing an unloaded relationship on an async SQLAlchemy model raises `MissingGreenlet` at serialization time.
 - Always import new ORM models in `alembic/env.py` (`target_metadata`) or autogenerate will silently emit empty migrations.
+## 3. Canonical Pattern (DON'T vs DO)
+**DON'T (lazy load in async + locking DDL):**
+```python
+order = await session.get(Order, order_id)
+return order.items  # MissingGreenlet crash
+# op.add_column("orders", sa.Column("region", sa.Text(), nullable=False, server_default="vn"))
+```
+**DO (explicit eager load + expand-contract with lock timeout):**
+```python
+stmt = select(Order).options(selectinload(Order.items)).where(Order.id == order_id)
+order = (await session.execute(stmt)).scalar_one()
+# Alembic: op.execute("SET lock_timeout = '2s'") -> add nullable -> backfill -> NOT VALID -> VALIDATE
+```
+
+## Falsifiable Definition of Done
+1. `alembic upgrade head && alembic downgrade -1 && alembic upgrade head` exits `0` on test DB.
+2. Zero unparameterized `text(...)` interpolations and explicit `selectinload`/`joinedload` for async relationships.

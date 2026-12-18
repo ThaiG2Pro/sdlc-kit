@@ -779,12 +779,18 @@ def main():
                 elif action == "validate":
                     prop_text = flags.get("text") or ""
                     prop_file = flags.get("file")
-                    if prop_file and os.path.isfile(prop_file):
+                    is_file = bool(prop_file and os.path.isfile(prop_file))
+                    if is_file:
                         with open(prop_file, "r", encoding="utf-8") as fh:
                             prop_text = fh.read()
-                    res = srv.evolve_validate_proposal(prop_text, change_id=change_id)
+                    require_ledger = is_file or bool(flags.get("strict_ledger", False))
+                    res = srv.evolve_validate_proposal(
+                        prop_text,
+                        change_id=change_id,
+                        require_delta_ledger=require_ledger,
+                    )
                     output(res)
-                    if not res["generalization_gate"]["passed"]:
+                    if not res.get("passed", res["generalization_gate"]["passed"]):
                         sys.exit(1)
                 else:
                     sys.stderr.write(f"Unknown evolve action: {action}\n")

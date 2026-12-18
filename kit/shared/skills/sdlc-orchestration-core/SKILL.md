@@ -1,12 +1,11 @@
 ---
 name: sdlc-orchestration-core
 description: >-
-  Orchestrates active SDLC change lifecycle: handles phase transition (S1-S6), passing
-  quality gate checks (SPEC_LOCK, DESIGN_REVIEW, BUILD, QA, RELEASE), capability-matched
-  model_tier routing (frontier-lean default vs mid-tier-structured), and unattended
-  circuit-breakers via SQLite. Use when starting, resuming, gating, or routing a feature,
-  cr, rebuild, bugfix, hotfix, spike, or tech-debt change. Do NOT trigger for single-file
-  ad-hoc questions, direct unit test authoring, or unrelated refactors.
+  Orchestrates the SDLC change lifecycle in SQLite across S1-S6, managing
+  quality gates, capability-matched model_tier routing, and unattended
+  circuit-breakers. Use when starting, resuming, gating, or routing a feature,
+  cr, rebuild, bugfix, hotfix, spike, or tech-debt change. Do NOT trigger for
+  single-file Q&A, direct unit test authoring, or unrelated refactors.
 license: Apache-2.0
 metadata:
   schema_version: "3.0"
@@ -16,24 +15,45 @@ metadata:
 
 # SDLC Orchestration Core (v3.0)
 
-## 1. Single Source of Truth
-- All pipeline state, specs, design contracts, test proofs, and 4-layer memory live in the **SQLite Context Engine** (`sdlc_*` MCP tools or `bin/sdlc-ctx`).
-- Legacy Markdown baton files (`_handoff.md`, `_state.json`, `_decisions.jsonl`) are retired. Export Markdown only on demand via `bin/sdlc-ctx sync export`.
+## 1. Opening Contract & Hard Invariants (Primacy Zone)
+- **Deliverable**: Deterministic lifecycle progression in SQLite (`.sdlc/branches/<branch>.db`) with verified gate transitions and clean role delegation.
+- **Hard Stop Conditions**: STOP and surface exact blockers whenever `gate_inspect` returns `can_pass == false`, when interactive human approval is required, or when `max_fix_loops: 3` is exhausted in autonomous `/goal` mode.
+- **Immutable Laws**:
+  - **Single Source of Truth**: All state, specs, Sprint Contracts, test proofs, and 4-layer memory live in SQLite (`sdlc_*` MCP tools / `bin/sdlc-ctx`). Never create legacy Markdown baton files (`_handoff.md`, `_state.json`).
+  - **Zero Direct Coding**: Orchestrator roles (`sdlc-full`, `sdlc-fast`) never write product code or phase deliverables; always delegate to the owning role.
+  - **Code-Over-Docs Precedence**: Live source code overrides stale `docs/` or `context/*.md` unless tagged `[MIGRATION_TARGET]`.
 
-## 2. Capability-Matched Topology (`model_tier`)
+## 2. Capability-Matched Topology & Gate Governance
+### Step 1: Select Topology by `model_tier` (Medium Freedom)
 - **`frontier-lean` (Default)**:
-  - For `scope=tiny`, `bugfix`, `hotfix`, or low-risk `tech-debt`: use Prompt Chaining + Deterministic Gate (1 direct build pass with `bin/sdlc-test-run` proof + 1 independent QA verification) instead of spawning 4 separate subagents.
-  - Enable full 4-role isolation (`analyst -> architect -> developer -> qa`) for `scope=standard` high-risk work (Auth/Billing/DB Schema/Public API) or `rigor=full`.
-- **`mid-tier-structured`**: Always run explicit phase handoffs and structured role isolation across S1–S6.
+  - `scope=tiny`, `bugfix`, `hotfix`, or low-risk `tech-debt`: use **Prompt Chaining + Deterministic Gate** (1 direct build pass with `bin/sdlc-test-run` proof + 1 independent QA pass) to avoid the `+55%` multi-subagent tax.
+  - Low-risk `rigor=lite` `feature`/`cr` (UI/internal tools with no Auth/Billing/DB Schema/Public API): use **Lean 2-Agent Topology** (plan S1–S3 inline or in 1 pass, persist `handoff` with `reading_order` + `file_summaries` -> delegate S4 to `developer` -> delegate S5 to `qa`).
+  - High-risk `scope=standard` (Auth/Billing/DB Schema/Public API) or `rigor=full`: enable full 4-role isolation (`analyst -> architect -> developer -> qa`).
+- **`mid-tier-structured`**: Run explicit phase handoffs and role isolation across S1–S6.
 
-## 3. Gate Governance & Circuit Breaker
-At each gate (`SPEC_LOCK`, `DESIGN_REVIEW`, `BUILD`, `QA`, `RELEASE`):
+### Step 1b: Cross-Agent Read & Session Hygiene (Anti-Bloat)
+- Pass `change_id`, `handoff.reading_order`, and the exact scoped file list in every `invoke_subagent` brief so subagents never cold-scan the repo.
+- If `context/stack.md` is still an un-onboarded template, capture stack/config facts once in `handoff.file_summaries` at kickoff so downstream roles do not each re-read `package.json`/`tsconfig.json`/build configs.
+- In `/goal` or multi-loop runs, spawn a **fresh** `developer` for `S4-FIX` and a **fresh** `qa` for Retest instead of resuming a 40+ turn session with bloated cached context.
+
+### Step 2: Execute Deterministic Gate Protocol (Low Freedom)
+At every gate (`SPEC_LOCK`, `DESIGN_REVIEW`, `BUILD`, `QA`, `RELEASE`):
 1. Run `sdlc_manage_lifecycle(action="gate_inspect", change_id="<id>", gate_name="<gate>")`.
-2. If `can_pass == false` -> surface exact blockers and stop (or route back to responsible role in autonomous mode).
-3. In autonomous `/goal` mode, enforce `max_fix_loops: 3` for `S4-FIX <-> S5`. On environment/tool failure or loop exhaustion, call `sdlc_manage_lifecycle(action="report_harness_problem", ...)` and halt cleanly.
-4. On approval: `gate_pass` -> `transition`.
+2. If `can_pass == false` -> surface exact blockers and stop (or route back to owning role in autonomous mode).
+3. In unattended `/goal` mode, enforce `max_fix_loops: 3` for `S4-FIX <-> S5`. On tool/env failure or loop cap, call `sdlc_manage_lifecycle(action="report_harness_problem", ...)` and halt cleanly.
+4. On approval: call `gate_pass` -> `transition`.
 
-## Gotchas
-- Never bypass `gate_inspect` or self-approve gates in interactive mode.
-- Never write product code or phase deliverables from the orchestrator role; delegate to the owning role.
-- When `docs/` or `context/*.md` conflicts with existing source code, follow the real source code unless explicitly tagged `[MIGRATION_TARGET]`.
+## 3. Rationalization Counters & Red Flags
+| Excuse You Might Think | Reality |
+|---|---|
+| "This tiny bugfix should still spawn Analyst, Architect, Developer, and QA to be safe." | In `frontier-lean`, spawning 4 subagents on tiny/bugfix work adds +55% cost with +0% accuracy. Use fast-track + deterministic proofs. |
+| "All tasks look done, so I'll call `transition` without `gate_inspect`." | Bypassing `gate_inspect` hides orphan ACs, missing HMAC proofs, or unresolved hollow tests. |
+| "I'll quickly patch that one typo in `src/` from the orchestrator session." | Orchestrator write-fence blocks product code edits (`exit 2`). Delegate to `developer`. |
+
+**Red Flags (Stop Immediately)**: Self-approving gates in interactive mode, creating `_state.json`/`_handoff.md`, or looping `S4-FIX <-> S5` past 3 retries without `report_harness_problem`.
+
+## 4. Falsifiable Definition of Done (Recency Zone)
+Do not declare a lifecycle step complete until ALL three observable checks pass:
+1. `sdlc_manage_lifecycle(action="gate_inspect", gate_name="<gate>")` returns `can_pass: true`.
+2. Human approval is recorded before `gate_pass` in interactive mode (or circuit-breaker budget is respected in `/goal` mode).
+3. `sdlc_manage_lifecycle(action="status")` reflects the updated phase with zero legacy baton files created.

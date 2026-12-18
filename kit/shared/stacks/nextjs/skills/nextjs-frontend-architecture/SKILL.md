@@ -24,3 +24,21 @@ metadata:
 ## Gotchas
 - Importing browser-only chart libraries (ApexCharts) without `next/dynamic(..., { ssr: false })` crashes SSR hydration.
 - Never pass unserialized Date/class instances across Server-to-Client Component props.
+## 3. Canonical Pattern (DON'T vs DO)
+**DON'T (blanket client component + unserialized Date prop):**
+```tsx
+"use client"; // put on entire page shell unnecessarily
+export default function OrdersPage({ createdAt }: { createdAt: Date }) { /* ... */ }
+```
+**DO (Server shell + leaf client island + serialized ISO string):**
+```tsx
+// app/orders/page.tsx (Server Component)
+export default async function OrdersPage() {
+  const orders = await getOrders();
+  return <OrderFilterIsland initialIsoDate={orders[0]?.createdAt.toISOString() ?? null} />;
+}
+```
+
+## Falsifiable Definition of Done
+1. `"use client"` appears only on leaf interactive components and zero unserialized `Date`/class instances cross Server-to-Client boundaries.
+2. Form validation uses typed schemas (Zod / React Hook Form) with all 4 UI states handled cleanly and `tsc --noEmit` exiting `0`.

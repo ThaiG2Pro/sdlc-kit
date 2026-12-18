@@ -1,6 +1,8 @@
 # OpenAI Codex CLI configuration emitted by SDLC Kit v3.0
 sandbox_mode = "workspace-write"
 approval_policy = "on-request"
+# Codex v0.176.0+ hides skill descriptions by default; keep them visible for accurate CSO routing
+omit_skill_descriptions = false
 
 [features]
 codex_hooks = true

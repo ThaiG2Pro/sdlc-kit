@@ -24,3 +24,21 @@ metadata:
 ## Gotchas
 - Never call `$request->all()` into `Model::create(...)` — mass-assignment vulnerabilities bypass validation.
 - Keep `FormRequest::authorize()` explicit rather than returning `true` blindly on protected resources.
+## 3. Canonical Pattern (DON'T vs DO)
+**DON'T (mass assignment & unformatted model):**
+```php
+public function store(Request $request) {
+    return Order::create($request->all()); // bypasses validation & policy
+}
+```
+**DO (FormRequest + Policy + JsonResource):**
+```php
+public function store(StoreOrderRequest $request, OrderService $svc): OrderResource {
+    $this->authorize("create", Order::class);
+    return new OrderResource($svc->create($request->validated()));
+}
+```
+
+## Falsifiable Definition of Done
+1. Every mutating endpoint validates via `FormRequest`, passes `$request->validated()`, and enforces a Policy check.
+2. Versioned `/api/v1/...` routes attach `throttle:` middleware and return `JsonResource` envelopes.

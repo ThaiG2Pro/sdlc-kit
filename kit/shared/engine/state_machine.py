@@ -565,6 +565,94 @@ class SDLCStateMachine:
 
         return {"task_id": task_id, "status": "COMPLETED", "exit_code": exit_code, "proof_id": proof_id}
 
+    def task_complete_batch(
+        self,
+        change_id: str,
+        task_ids: List[str],
+        test_command_run: str,
+        test_output: str,
+        exit_code: int,
+        actor: str = "developer",
+        proof_id: Optional[str] = None,
+        require_proof: bool = False,
+    ) -> Dict[str, Any]:
+        """Atomically complete multiple tasks verified by a single real test run / HMAC proof_id."""
+        if not task_ids:
+            raise StateMachineException("task_complete_batch requires a non-empty 'task_ids' list.")
+        if not test_command_run or str(test_command_run).strip().lower() in ("", "manual", "none", "skip"):
+            raise StateMachineException(
+                f"Cannot complete tasks {task_ids}: test_cmd='{test_command_run}' is prohibited (Self-Evaluation Bias guard). Execute real tests via `bin/sdlc-test-run`."
+            )
+        if exit_code != 0:
+            raise StateMachineException(
+                f"Cannot complete tasks {task_ids}: Verification failed with exit code {exit_code}. Output: {test_output[:200]}"
+            )
+        if require_proof or proof_id:
+            proof_row = self.verify_test_proof(change_id, proof_id or "")
+            test_command_run = proof_row["command"]
+
+        cursor = self.conn.cursor()
+        completed_ids: List[str] = []
+        try:
+            for tid in task_ids:
+                cursor.execute("SELECT * FROM task_graph WHERE change_id = ? AND task_id = ?;", (change_id, tid))
+                task = cursor.fetchone()
+                if not task:
+                    raise StateMachineException(f"Task not found: {tid}")
+                # Check dependencies (allowing earlier tasks in this same batch)
+                if task["depends_on_json"]:
+                    try:
+                        deps = json.loads(task["depends_on_json"])
+                        for dep_id in deps:
+                            if dep_id in completed_ids:
+                                continue
+                            cursor.execute("SELECT status FROM task_graph WHERE change_id = ? AND task_id = ?;", (change_id, dep_id))
+                            dep = cursor.fetchone()
+                            if not dep or dep["status"] != "COMPLETED":
+                                raise StateMachineException(
+                                    f"Cannot complete Task {tid}: Prerequisite Task '{dep_id}' is not COMPLETED."
+                                )
+                    except json.JSONDecodeError:
+                        pass
+
+                self.conn.execute("""
+                    UPDATE task_graph
+                    SET status = 'COMPLETED',
+                        test_command_run = ?,
+                        test_output = ?,
+                        exit_code = ?,
+                        proof_id = ?,
+                        completed_at = CURRENT_TIMESTAMP
+                    WHERE change_id = ? AND task_id = ?;
+                """, (test_command_run, test_output, exit_code, proof_id, change_id, tid))
+
+                if task["mapped_acs_json"]:
+                    try:
+                        for ac_id in json.loads(task["mapped_acs_json"]):
+                            self.conn.execute("""
+                                UPDATE spec_requirements
+                                SET status = 'IMPLEMENTED', updated_at = CURRENT_TIMESTAMP
+                                WHERE change_id = ? AND req_id = ? AND status = 'SPECIFIED';
+                            """, (change_id, ac_id))
+                    except json.JSONDecodeError:
+                        pass
+
+                self._log_audit(change_id, "task", tid, task["status"], "COMPLETED", actor, f"Batch test passed: {test_command_run}")
+                completed_ids.append(tid)
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
+        return {
+            "change_id": change_id,
+            "completed_task_ids": completed_ids,
+            "completed_count": len(completed_ids),
+            "status": "COMPLETED",
+            "exit_code": exit_code,
+            "proof_id": proof_id,
+        }
+
     # =========================================================================
     # 4. BUG LIFECYCLE
     # =========================================================================
@@ -579,20 +667,36 @@ class SDLCStateMachine:
         repro_steps: str,
         actor: str = "qa"
     ) -> Dict[str, Any]:
-        """Open a new bug."""
+        """Open a new bug (idempotent upsert if the same bug_id already exists in this change_id)."""
         valid_sevs = ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW')
         if severity not in valid_sevs:
             raise StateMachineException(f"Invalid severity: {severity}. Must be in {valid_sevs}")
 
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT change_id, status FROM qa_bugs WHERE bug_id = ?;", (bug_id,))
+        existing = cursor.fetchone()
+        if existing and existing["change_id"] != change_id:
+            raise StateMachineException(
+                f"Bug ID '{bug_id}' already belongs to another change '{existing['change_id']}'. Use a change-scoped bug_id."
+            )
+
         self.conn.execute("""
             INSERT INTO qa_bugs (bug_id, change_id, severity, classification, rca_phase, title, repro_steps, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN');
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN')
+            ON CONFLICT(bug_id) DO UPDATE SET
+                severity = excluded.severity,
+                classification = excluded.classification,
+                rca_phase = excluded.rca_phase,
+                title = excluded.title,
+                repro_steps = excluded.repro_steps,
+                status = 'OPEN';
         """, (bug_id, change_id, severity, classification, rca_phase, title, repro_steps))
 
-        self._log_audit(change_id, "bug", bug_id, None, "OPEN", actor, f"Bug opened ({severity}): {title}")
+        prev_status = existing["status"] if existing else None
+        self._log_audit(change_id, "bug", bug_id, prev_status, "OPEN", actor, f"Bug opened ({severity}): {title}")
         self.conn.commit()
 
-        return {"bug_id": bug_id, "status": "OPEN", "severity": severity}
+        return {"bug_id": bug_id, "status": "OPEN", "severity": severity, "updated_existing": bool(existing)}
 
     def bug_submit_fix(
         self,

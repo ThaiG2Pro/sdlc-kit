@@ -160,10 +160,10 @@ def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
 
 
 def _ensure_v3_migrations(conn: sqlite3.Connection) -> None:
-    """Idempotently upgrade an existing v2 SQLite DB to v3 schema in-place without data loss."""
+    """Idempotently upgrade an existing v2/v3 SQLite DB to v4 schema in-place without data loss."""
     try:
         ver = conn.execute("PRAGMA user_version;").fetchone()[0]
-        if ver >= 3:
+        if ver >= 4:
             return
         has_base = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='change_state';"
@@ -177,6 +177,7 @@ def _ensure_v3_migrations(conn: sqlite3.Connection) -> None:
             "ALTER TABLE task_graph ADD COLUMN proof_id TEXT;",
             "ALTER TABLE qa_bugs ADD COLUMN red_proof_id TEXT;",
             "ALTER TABLE qa_bugs ADD COLUMN green_proof_id TEXT;",
+            "ALTER TABLE phase_handoff ADD COLUMN file_summaries TEXT;",
         ]
         for stmt in alter_stmts:
             try:
@@ -186,7 +187,7 @@ def _ensure_v3_migrations(conn: sqlite3.Connection) -> None:
         if os.path.isfile(SCHEMA_SQL_PATH):
             with open(SCHEMA_SQL_PATH, "r", encoding="utf-8") as fh:
                 conn.executescript(fh.read())
-        conn.execute("PRAGMA user_version = 3;")
+        conn.execute("PRAGMA user_version = 4;")
         conn.commit()
     except Exception:
         pass

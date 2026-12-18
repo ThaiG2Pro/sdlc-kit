@@ -25,3 +25,22 @@ metadata:
 ## Gotchas
 - Calling `Queue::fake()` hides broken job serialization unless job payload assertions (`Queue::assertPushed(...)`) verify constructor arguments.
 - Never assert only `$response->assertStatus(200)` without checking business state mutations (hollow test `H4`).
+## 3. Canonical Pattern (DON'T vs DO)
+**DON'T (status-only hollow assertion):**
+```php
+public function test_create_order(): void {
+    $this->postJson("/api/v1/orders", $payload)->assertStatus(201);
+}
+```
+**DO (AC-ID + response envelope + DB persistence assertion):**
+```php
+public function test_ac_001_create_order_persists_record(): void {
+    $res = $this->actingAs($user)->postJson("/api/v1/orders", $payload);
+    $res->assertCreated()->assertJsonPath("data.status", "pending");
+    $this->assertDatabaseHas("orders", ["id" => $res->json("data.id"), "user_id" => $user->id]);
+}
+```
+
+## Falsifiable Definition of Done
+1. `bin/sdlc-test-run --change "<id>" --task "<T>" -- php artisan test --filter=<Suite>` exits `0` with HMAC `proof_id`.
+2. Every feature test verifies both HTTP contract and DB state (`assertDatabaseHas`/`assertDatabaseMissing`).
