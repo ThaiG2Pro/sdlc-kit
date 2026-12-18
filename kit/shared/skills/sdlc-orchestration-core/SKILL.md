@@ -34,6 +34,7 @@ metadata:
 ### Step 1b: Cross-Agent Read & Session Hygiene (Anti-Bloat)
 - Pass `change_id`, `handoff.reading_order`, and the exact scoped file list in every `invoke_subagent` brief so subagents never cold-scan the repo.
 - If `context/stack.md` is still an un-onboarded template, capture stack/config facts once in `handoff.file_summaries` at kickoff so downstream roles do not each re-read `package.json`/`tsconfig.json`/build configs.
+- **Heavy-Probe Context Quarantine**: Run light checks (`<= 3` short commands) inline. For heavy investigation (`> 3` probe commands, long logs, binary inspection, or live CLI/runtime experiments), isolate into a disposable subagent (`architect` for command-based technical spikes; `research` for read-only codebase/docs) and require a `<= 500`-token verified summary so raw dumps never pollute the orchestrator's main context.
 - In `/goal` or multi-loop runs, spawn a **fresh** `developer` for `S4-FIX` and a **fresh** `qa` for Retest instead of resuming a 40+ turn session with bloated cached context.
 
 ### Step 2: Execute Deterministic Gate Protocol (Low Freedom)
