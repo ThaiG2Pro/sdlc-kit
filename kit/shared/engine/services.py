@@ -1218,6 +1218,147 @@ class SDLCServices:
         self.conn.commit()
         return {"change_id": change_id, "inserted_count": len(edge_cases), "status": "BATCH_COMPLETED"}
 
+    def spec_record_bundle(
+        self,
+        change_id: str,
+        requirements: Optional[List[Dict[str, Any]]] = None,
+        edge_cases: Optional[List[Dict[str, Any]]] = None,
+        threats: Optional[List[Dict[str, Any]]] = None,
+        clarifications: Optional[List[Dict[str, Any]]] = None,
+        scope: str = "standard",
+        commit_spec_lock: bool = True,
+        handoff: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Atomically persist S1/S2 requirements, edge cases, threats, clarifications, handoff, and optional spec lock."""
+        valid_tags = ("CONFIRMED", "ASSUMED", "UNCLEAR", "MISSING")
+        req_count = 0
+        edge_count = 0
+        threat_count = 0
+        clar_count = 0
+        handoff_recorded = False
+
+        try:
+            for idx, r in enumerate(requirements or []):
+                req_id = (r.get("req_id") or "").strip()
+                if not req_id:
+                    raise SDLCServiceException(f"requirements[{idx}].req_id is required.")
+                tag = str(r.get("tag", "CONFIRMED")).upper().strip()
+                if tag not in valid_tags:
+                    raise SDLCServiceException(f"requirements[{idx}].tag='{tag}' invalid; expected {valid_tags}.")
+                self.conn.execute("""
+                    INSERT INTO spec_requirements (req_id, change_id, type, tag, title, given_when_then, status)
+                    VALUES (?, ?, ?, ?, ?, ?, 'SPECIFIED')
+                    ON CONFLICT(req_id) DO UPDATE SET
+                        tag = excluded.tag,
+                        title = excluded.title,
+                        given_when_then = excluded.given_when_then;
+                """, (
+                    req_id,
+                    change_id,
+                    r.get("type", "AC"),
+                    tag,
+                    r.get("title", ""),
+                    r.get("gwt") or r.get("given_when_then"),
+                ))
+                req_count += 1
+
+            for e in edge_cases or []:
+                cat = self._normalize_edge_case_category(e.get("category"))
+                self.conn.execute("""
+                    INSERT INTO spec_edge_cases (change_id, category, scenario, expected_behavior, mapped_ac_id)
+                    VALUES (?, ?, ?, ?, ?);
+                """, (
+                    change_id,
+                    cat,
+                    e.get("scenario", ""),
+                    e.get("expected", e.get("expected_behavior", "Error or fallback")),
+                    e.get("mapped_ac") or e.get("mapped_ac_id"),
+                ))
+                edge_count += 1
+
+            for idx, t in enumerate(threats or []):
+                tid = (t.get("threat_id") or f"T-{idx + 1:02d}").strip()
+                norm_cat = self._normalize_stride_category(t.get("category", "Spoofing"))
+                self.conn.execute("""
+                    INSERT INTO spec_stride_threats (threat_id, change_id, category, description, mitigation_strategy, mapped_ac_id)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(threat_id) DO UPDATE SET
+                        category = excluded.category,
+                        description = excluded.description,
+                        mitigation_strategy = excluded.mitigation_strategy,
+                        mapped_ac_id = excluded.mapped_ac_id;
+                """, (
+                    tid,
+                    change_id,
+                    norm_cat,
+                    t.get("description") or t.get("scenario") or "Security threat",
+                    t.get("mitigation") or t.get("mitigation_strategy") or "Mitigation",
+                    t.get("mapped_ac") or t.get("mapped_ac_id"),
+                ))
+                threat_count += 1
+
+            for c in clarifications or []:
+                self.conn.execute("""
+                    INSERT INTO spec_clarifications (change_id, question, impact, proposed_guess, status)
+                    VALUES (?, ?, ?, ?, ?);
+                """, (
+                    change_id,
+                    c.get("question", ""),
+                    c.get("impact", "Architecture"),
+                    c.get("answer") or c.get("proposed_guess", ""),
+                    "ANSWERED" if c.get("answer") else "PENDING",
+                ))
+                clar_count += 1
+
+            spec_locked = False
+            if commit_spec_lock:
+                cursor = self.conn.cursor()
+                cursor.execute(
+                    "SELECT COUNT(*) as count FROM spec_requirements WHERE change_id = ? AND tag IN ('UNCLEAR', 'MISSING');",
+                    (change_id,),
+                )
+                unclear_count = cursor.fetchone()["count"]
+                if unclear_count > 0:
+                    raise SDLCServiceException(
+                        f"Cannot lock spec: {unclear_count} requirements still tagged UNCLEAR/MISSING."
+                    )
+                norm_scope = scope if scope in ("tiny", "standard") else "standard"
+                self.conn.execute("UPDATE change_state SET scope = ? WHERE change_id = ?;", (norm_scope, change_id))
+                spec_locked = True
+
+            if handoff and isinstance(handoff, dict):
+                self.handoff_create(
+                    change_id=change_id,
+                    from_phase=handoff.get("from_phase", "S2"),
+                    to_phase=handoff.get("to_phase", "S3"),
+                    author_role=handoff.get("author_role", "analyst"),
+                    key_decisions=handoff.get("key_decisions") or [],
+                    risky_areas=handoff.get("risky_areas") or [],
+                    reading_order=handoff.get("reading_order") or [],
+                    contentious_points=handoff.get("contentious_points"),
+                    implicit_assumptions=handoff.get("implicit_assumptions"),
+                    file_summaries=handoff.get("file_summaries"),
+                    commit=False,
+                )
+                handoff_recorded = True
+
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
+        return {
+            "change_id": change_id,
+            "requirements_recorded": req_count,
+            "edge_cases_recorded": edge_count,
+            "threats_recorded": threat_count,
+            "clarifications_recorded": clar_count,
+            "spec_locked": spec_locked,
+            "scope": scope if spec_locked else None,
+            "handoff_recorded": handoff_recorded,
+            "status": "SPEC_BUNDLE_COMMITTED",
+        }
+
     def task_inspect_work_context(
         self,
         change_id: str,
@@ -1410,6 +1551,132 @@ class SDLCServices:
             """, (status, change_id, tr.get("scenario_id") or tr.get("test_id")))
         self.conn.commit()
         return {"change_id": change_id, "updated_count": len(test_runs), "status": "BATCH_COMPLETED"}
+
+    def qa_submit_audit_bundle(
+        self,
+        change_id: str,
+        scenarios: Optional[List[Dict[str, Any]]] = None,
+        test_runs: Optional[List[Dict[str, Any]]] = None,
+        bugs: Optional[List[Dict[str, Any]]] = None,
+        hollow_tests: Optional[List[Dict[str, Any]]] = None,
+        verification: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Atomically record S5 QA scenarios, test runs, bugs, hollow tests, verification verdict, and QA gate inspection."""
+        try:
+            from .state_machine import SDLCStateMachine
+        except ImportError:
+            from state_machine import SDLCStateMachine
+        sm = SDLCStateMachine(self.conn)
+
+        valid_cls = ("AI-DETECTABLE", "LOGIC-BUG", "EDGE-CASE", "SPEC-UNCLEAR")
+        valid_rca = ("S2", "S3", "S4")
+        valid_hollow = ("H1_NO_ASSERT", "H2_ALWAYS_TRUE", "H3_MOCK_EVERYTHING", "H4_UNCHECKED_MUTATION", "H5_IGNORED_PROMISE")
+
+        scen_count = 0
+        run_count = 0
+        bug_count = 0
+        hollow_count = 0
+        ver_res = None
+
+        try:
+            for idx, s in enumerate(scenarios or []):
+                sid = (s.get("scenario_id") or f"TC-{idx + 1:02d}").strip()
+                self.conn.execute("""
+                    INSERT INTO qa_test_scenarios (scenario_id, change_id, mapped_ac_id, title, steps, expected_result, priority, execution_status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'UNTESTED')
+                    ON CONFLICT(scenario_id) DO UPDATE SET
+                        title = excluded.title,
+                        steps = excluded.steps,
+                        expected_result = excluded.expected_result,
+                        priority = excluded.priority;
+                """, (
+                    sid,
+                    change_id,
+                    s.get("mapped_ac") or s.get("mapped_ac_id", ""),
+                    s.get("title", ""),
+                    s.get("steps", ""),
+                    s.get("expected", s.get("expected_result", "")),
+                    s.get("priority", "P1"),
+                ))
+                scen_count += 1
+
+            for tr in test_runs or []:
+                raw_st = str(tr.get("status", "PASSED")).upper().strip()
+                st = "PASSED" if raw_st in ("PASS", "PASSED") else ("FAILED" if raw_st in ("FAIL", "FAILED") else raw_st)
+                self.conn.execute("""
+                    UPDATE qa_test_scenarios
+                    SET execution_status = ?
+                    WHERE change_id = ? AND scenario_id = ?;
+                """, (st, change_id, tr.get("scenario_id") or tr.get("test_id")))
+                run_count += 1
+
+            for idx, b in enumerate(bugs or []):
+                bid = (b.get("bug_id") or f"BUG-{idx + 1:02d}").strip()
+                sev = str(b.get("severity", "MEDIUM")).upper().strip()
+                raw_cls = str(b.get("classification", "LOGIC-BUG")).upper().strip()
+                norm_cls = "LOGIC-BUG" if raw_cls == "LOGIC" else raw_cls
+                if norm_cls not in valid_cls:
+                    raise SDLCServiceException(f"bugs[{idx}].classification='{norm_cls}' invalid; expected {valid_cls}.")
+                rca = str(b.get("rca_phase", "S4")).upper().strip()
+                if rca not in valid_rca:
+                    raise SDLCServiceException(f"bugs[{idx}].rca_phase='{rca}' invalid; expected {valid_rca}.")
+                sm.bug_open(
+                    change_id=change_id,
+                    bug_id=bid,
+                    title=b.get("title", "Bug"),
+                    severity=sev,
+                    classification=norm_cls,
+                    rca_phase=rca,
+                    repro_steps=b.get("repro") or b.get("repro_steps") or b.get("steps", ""),
+                    commit=False,
+                )
+                bug_count += 1
+
+            for idx, h in enumerate(hollow_tests or []):
+                ht = str(h.get("hollow_type", "H1_NO_ASSERT")).upper().strip()
+                if ht not in valid_hollow:
+                    raise SDLCServiceException(f"hollow_tests[{idx}].hollow_type='{ht}' invalid; expected {valid_hollow}.")
+                self.conn.execute("""
+                    INSERT INTO qa_hollow_tests (change_id, test_file, hollow_type, description)
+                    VALUES (?, ?, ?, ?);
+                """, (change_id, h.get("test_file", ""), ht, h.get("description") or h.get("title", "Hollow test detected")))
+                hollow_count += 1
+
+            if verification and isinstance(verification, dict):
+                raw_verdict = str(verification.get("verdict", "GO")).upper().strip()
+                norm_verdict = "NO-GO" if raw_verdict == "NO_GO" else raw_verdict
+                if norm_verdict not in ("GO", "NO-GO"):
+                    raise SDLCServiceException(f"verification.verdict='{raw_verdict}' invalid; expected ('GO', 'NO-GO').")
+                scope = str(verification.get("scope", "module")).lower().strip()
+                if scope not in ("module", "full"):
+                    scope = "module"
+                total = int(verification.get("total", run_count or scen_count))
+                passed = int(verification.get("passed", total))
+                failed = int(verification.get("failed", max(0, total - passed)))
+                coverage = float(verification.get("coverage", 0.0))
+                notes = verification.get("notes", "")
+                self.conn.execute("""
+                    INSERT INTO qa_verifications (change_id, test_scope, total_tests, passed_tests, failed_tests, coverage_pct, verdict, verdict_notes)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """, (change_id, scope, total, passed, failed, coverage, norm_verdict, notes))
+                ver_res = {"verdict": norm_verdict, "total": total, "passed": passed, "failed": failed, "coverage": coverage}
+
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
+        gate_qa = sm.gate_inspect(change_id, "QA")
+        return {
+            "change_id": change_id,
+            "scenarios_recorded": scen_count,
+            "test_runs_recorded": run_count,
+            "bugs_recorded": bug_count,
+            "hollow_tests_recorded": hollow_count,
+            "verification": ver_res,
+            "gate_qa": gate_qa,
+            "status": "QA_AUDIT_BUNDLE_COMMITTED",
+        }
 
     # =========================================================================
     # DOMAIN 14 (v3.0): S3 DESIGN BUNDLE, SPRINT CONTRACT, ADMISSION & EVOLUTION

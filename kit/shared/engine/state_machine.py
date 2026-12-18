@@ -379,6 +379,79 @@ class SDLCStateMachine:
             "overridden": force_reason is not None
         }
 
+    def gate_advance(
+        self,
+        change_id: str,
+        gate_name: str,
+        approver: str = "orchestrator",
+        force_reason: Optional[str] = None,
+        next_phase: Optional[str] = None,
+        auto_transition: bool = True,
+    ) -> Dict[str, Any]:
+        """Atomically inspect (fail-closed) -> pass gate -> transition to canonical next phase."""
+        valid_gates = ("SPEC_LOCK", "DESIGN_REVIEW", "BUILD", "QA", "RELEASE")
+        if gate_name not in valid_gates:
+            raise StateMachineException(f"Invalid gate_name '{gate_name}'. Expected {valid_gates}")
+
+        inspection = self.gate_inspect(change_id, gate_name)
+        if not inspection["can_pass"] and not force_reason:
+            raise StateMachineException(
+                f"Cannot advance gate '{gate_name}': Invariant violations detected: {'; '.join(inspection['violations'])}. "
+                "Resolve blockers before advancing, or supply force_reason if permitted."
+            )
+
+        canonical_next = {
+            "SPEC_LOCK": "S3",
+            "DESIGN_REVIEW": "S4",
+            "BUILD": "S5",
+            "QA": "S6",
+            "RELEASE": None,
+        }
+        state = self.change_get_state(change_id)
+        current_phase = state["current_phase"]
+        target_phase = next_phase if next_phase is not None else canonical_next.get(gate_name)
+        transitioned = False
+
+        try:
+            self.conn.execute("""
+                INSERT INTO gate_history (change_id, gate_name, status, approver, override_reason)
+                VALUES (?, ?, 'PASSED', ?, ?);
+            """, (change_id, gate_name, approver, force_reason))
+            self._log_audit(change_id, "gate", gate_name, "PENDING", "PASSED", approver, force_reason or "All invariants verified")
+
+            if auto_transition and target_phase and target_phase != current_phase:
+                self.conn.execute("""
+                    UPDATE change_state SET current_phase = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE change_id = ?;
+                """, (target_phase, change_id))
+                self._log_audit(change_id, "change", change_id, current_phase, target_phase, approver, f"Auto-transition after {gate_name}")
+                transitioned = True
+            elif auto_transition and gate_name == "RELEASE" and state.get("overall_status") == "IN_PROGRESS":
+                self.conn.execute("""
+                    UPDATE change_state SET overall_status = 'READY_FOR_RELEASE', updated_at = CURRENT_TIMESTAMP
+                    WHERE change_id = ?;
+                """, (change_id,))
+
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
+        final_state = self.change_get_state(change_id)
+        return {
+            "change_id": change_id,
+            "gate_name": gate_name,
+            "status": "PASSED",
+            "approver": approver,
+            "overridden": force_reason is not None,
+            "can_pass": inspection["can_pass"],
+            "violations": inspection["violations"],
+            "previous_phase": current_phase,
+            "current_phase": final_state["current_phase"],
+            "overall_status": final_state["overall_status"],
+            "transitioned": transitioned,
+        }
+
     # =========================================================================
     # 3. TASK GRAPH LIFECYCLE
     # =========================================================================
@@ -665,7 +738,8 @@ class SDLCStateMachine:
         classification: str,
         rca_phase: str,
         repro_steps: str,
-        actor: str = "qa"
+        actor: str = "qa",
+        commit: bool = True,
     ) -> Dict[str, Any]:
         """Open a new bug (idempotent upsert if the same bug_id already exists in this change_id)."""
         valid_sevs = ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW')
@@ -694,7 +768,8 @@ class SDLCStateMachine:
 
         prev_status = existing["status"] if existing else None
         self._log_audit(change_id, "bug", bug_id, prev_status, "OPEN", actor, f"Bug opened ({severity}): {title}")
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
 
         return {"bug_id": bug_id, "status": "OPEN", "severity": severity, "updated_existing": bool(existing)}
 

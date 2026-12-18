@@ -44,13 +44,12 @@ Edge case (permission): Tenant B admin attempts to refund Tenant A's invoice -> 
 ```
 
 ### Step 3: Atomic Persistence & Intent Mirroring (Low Freedom)
-1. Persist in 1 chunky call via `sdlc_record_spec_bundle`:
-   - `add_requirements`: `scope=tiny` (>=1 happy + >=1 error); `standard` (>=2 happy + >=2 error).
-   - `add_edge_cases`: Minimum **3** (`tiny`) or **6** (`standard`).
-   - `add_threat` (Conditional STRIDE): Required when `security.stride_analysis == "always"` or scope touches Auth/Payment/PII/External Input.
-   - `commit_spec_lock` with `handoff: {reading_order, file_summaries, risky_areas}` so S3 Architect does not re-read files you already inspected.
-2. Run `sdlc_manage_lifecycle(action="gate_inspect", gate_name="SPEC_LOCK")`.
-3. Present Intent Mirroring: (a) In-Scope ACs & explicit Out-of-Scope, (b) disambiguated domain terms, (c) top 2 domain failure scenarios + mitigations.
+1. Persist all S2 artifacts in **1 atomic call** via `sdlc_record_spec_bundle(action="record_bundle", change_id="<id>", requirements=[...], edge_cases=[...], threats=[...], handoff={reading_order, file_summaries, risky_areas}, scope="standard|tiny", commit_spec_lock=true)`:
+   - `requirements`: `scope=tiny` (>=1 happy + >=1 error); `standard` (>=2 happy + >=2 error).
+   - `edge_cases`: Minimum **3** (`tiny`) or **6** (`standard`).
+   - `threats` (Conditional STRIDE): Required when `security.stride_analysis == "always"` or scope touches Auth/Payment/PII/External Input.
+   - `handoff`: Include `reading_order` + `file_summaries` so S3 Architect does not re-read files you already inspected.
+2. Present Intent Mirroring: (a) In-Scope ACs & explicit Out-of-Scope, (b) disambiguated domain terms, (c) top 2 domain failure scenarios + mitigations (run `gate_inspect` only if `commit_spec_lock` was deferred).
 
 ## 3. Rationalization Counters & Red Flags
 | Excuse You Might Think | Reality |

@@ -38,10 +38,10 @@ metadata:
 
 ### Step 2: Execute Deterministic Gate Protocol (Low Freedom)
 At every gate (`SPEC_LOCK`, `DESIGN_REVIEW`, `BUILD`, `QA`, `RELEASE`):
-1. Run `sdlc_manage_lifecycle(action="gate_inspect", change_id="<id>", gate_name="<gate>")`.
-2. If `can_pass == false` -> surface exact blockers and stop (or route back to owning role in autonomous mode).
-3. In unattended `/goal` mode, enforce `max_fix_loops: 3` for `S4-FIX <-> S5`. On tool/env failure or loop cap, call `sdlc_manage_lifecycle(action="report_harness_problem", ...)` and halt cleanly.
-4. On approval: call `gate_pass` -> `transition`.
+1. In **interactive mode**, present the gate summary and obtain human approval first (use `gate_inspect` if you need to preview blockers before asking). Never self-approve gates interactively.
+2. Once approved (or in autonomous `/goal` mode), call **`sdlc_manage_lifecycle(action="advance_gate", change_id="<id>", gate_name="<gate>")`** — this atomically runs `gate_inspect` (fail-closed) -> `gate_pass` -> canonical `transition` (`SPEC_LOCK->S3`, `DESIGN_REVIEW->S4`, `BUILD->S5`, `QA->S6`) in **1 call** instead of 3.
+3. If `advance_gate` fails closed with violations -> surface exact blockers and stop (or route back to owning role in `/goal` mode).
+4. In unattended `/goal` mode, enforce `max_fix_loops: 3` for `S4-FIX <-> S5`. On tool/env failure or loop cap, call `sdlc_manage_lifecycle(action="report_harness_problem", ...)` and halt cleanly.
 
 ## 3. Rationalization Counters & Red Flags
 | Excuse You Might Think | Reality |

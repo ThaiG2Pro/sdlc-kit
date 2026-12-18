@@ -47,7 +47,7 @@ Developer passed pytest (12/12). Diff looks clean. Verdict: GO.
 1. Re-run tests independently via `bin/sdlc-test-run --change "<id>" -- <test_cmd>` at `test_scope` (`module` default, `full` if `rigor=full`).
 2. Probe touched surfaces beyond happy-path ACs: malformed/boundary inputs, unauthorized/IDOR access, state tampering, duplicate/concurrent requests.
 3. For `bugfix` changes, verify both `REGRESSION_RED` and `REGRESSION_GREEN` proof IDs exist in SQLite.
-4. Record scenarios, runs, and defects (with severity, repro steps, `rca_phase: S2|S3|S4`) via `sdlc_audit_and_verify`.
+4. Record all scenarios, test runs, defects (with severity, repro steps, `rca_phase: S2|S3|S4`), hollow tests, and the final `verification` verdict in **1 atomic call** via `sdlc_audit_and_verify(action="submit_audit_bundle", change_id="<id>", scenarios=[...], test_runs=[...], bugs=[...], hollow_tests=[...], verification={...})` — this also returns `gate_qa` (`can_pass`, `violations`) directly so S5 takes 2 MCP calls total.
 
 ## 3. Rationalization Counters & Red Flags
 | Excuse You Might Think | Reality |

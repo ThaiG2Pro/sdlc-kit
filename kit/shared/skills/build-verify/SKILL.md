@@ -47,11 +47,11 @@ Run exact wrapper (prints 2-line PASS and offloads full log to `.sdlc/logs/` to 
 ```bash
 bin/sdlc-test-run --change "<id>" --task "<T>" --failfast -- <test_cmd>
 ```
-Complete the task (or multiple cohesive tasks verified by the same run via `complete_batch`) with the emitted `proof_id` and `exit_code=0`:
+Complete the task (or 1–2 cohesive tasks verified by the same test run via `complete_batch` — avoid hoarding an entire sprint into one final batch so crash-recovery checkpoints stay fresh) with the emitted `proof_id`, `exit_code=0`, and optional S4->S5 `handoff` on the final wave:
 ```text
 sdlc_submit_task_result(action="complete", change_id="<id>", task_id="<T>", test_cmd="<cmd>", exit_code=0, proof_id="PRF-...")
-# Or batch multiple cohesive tasks covered by one test run:
-sdlc_submit_task_result(action="complete_batch", change_id="<id>", task_ids=["T1", "T2"], test_cmd="<cmd>", exit_code=0, proof_id="PRF-...")
+# Or batch cohesive wave tasks + S4->S5 handoff in 1 call (no per-task 'start' needed):
+sdlc_submit_task_result(action="complete_batch", change_id="<id>", task_ids=["T1", "T2"], test_cmd="<cmd>", exit_code=0, proof_id="PRF-...", handoff={"reading_order": [...], "file_summaries": {...}})
 ```
 Run OWASP touched-file check before BUILD gate: no hardcoded secrets, boundary validation, parameterized queries, RBAC/IDOR checks, no PII in logs.
 

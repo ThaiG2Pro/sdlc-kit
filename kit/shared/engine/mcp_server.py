@@ -75,10 +75,10 @@ TOOLS = [
                     "type": "string",
                     "enum": [
                         "init", "get", "list", "status", "transition", "scope",
-                        "model_tier", "gate_inspect", "gate_pass", "gate_block",
+                        "model_tier", "gate_inspect", "gate_pass", "advance_gate", "gate_block",
                         "record_handoff", "report_harness_problem", "list_incidents"
                     ],
-                    "description": "Lifecycle action to perform."
+                    "description": "Lifecycle action. Prefer 'advance_gate' (fail-closed inspect + pass + auto-transition in 1 call) after gate approval."
                 },
                 "change_id": {"type": "string", "description": "Target Change ID (e.g. chg-user-auth)."},
                 "slug": {"type": "string", "description": "Short kebab-case slug name for change (for init)."},
@@ -86,7 +86,8 @@ TOOLS = [
                 "rigor": {"type": "string", "default": "lite", "description": "Rigor mode (lite/full)."},
                 "model_tier": {"type": "string", "default": "frontier-lean", "enum": ["frontier-lean", "mid-tier-structured"], "description": "Capability-matched harness tier."},
                 "phase": {"type": "string", "description": "Target phase (S1, S2, S3, S4, S5, S6)."},
-                "gate_name": {"type": "string", "description": "Gate name to inspect or pass (SPEC_LOCK, DESIGN_REVIEW, BUILD, QA, RELEASE)."},
+                "gate_name": {"type": "string", "description": "Gate name to inspect, pass, or advance (SPEC_LOCK, DESIGN_REVIEW, BUILD, QA, RELEASE)."},
+                "auto_transition": {"type": "boolean", "default": True, "description": "For advance_gate: auto-transition to canonical next phase (default true)."},
                 "approver": {"type": "string", "default": "orchestrator", "description": "Approver role or human identifier."},
                 "reason": {"type": "string", "description": "Reason for transition, scope escalation, force-pass, or problem detail."},
                 "category": {"type": "string", "description": "Incident category for report_harness_problem (ENV_BROKEN, TOOL_HANG, MISSING_CREDENTIAL, HOOK_FALSE_POSITIVE, LOOP_LIMIT_REACHED)."},
@@ -124,8 +125,8 @@ TOOLS = [
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["add_requirements", "add_edge_cases", "commit_spec_lock", "record_clarification", "add_threat", "record_handoff"],
-                    "description": "Spec action to perform."
+                    "enum": ["record_bundle", "add_requirements", "add_edge_cases", "commit_spec_lock", "record_clarification", "add_threat", "record_handoff"],
+                    "description": "Spec action. Prefer 'record_bundle' to persist requirements + edge_cases + threats + handoff + lock in 1 atomic call."
                 },
                 "change_id": {"type": "string", "description": "Target Change ID."},
                 "requirements": {
@@ -165,12 +166,23 @@ TOOLS = [
                 "description": {"type": "string", "description": "Concrete threat scenario description."},
                 "mitigation": {"type": "string", "description": "Mitigation strategy for the threat."},
                 "mapped_ac": {"type": "string", "description": "Optional mapped AC ID (e.g. AC-001)."},
+                "threats": {
+                    "type": "array",
+                    "description": "Array of STRIDE threat objects for record_bundle: [{'threat_id', 'category', 'description', 'mitigation', 'mapped_ac'}].",
+                    "items": {"type": "object"}
+                },
+                "clarifications": {
+                    "type": "array",
+                    "description": "Array of clarification objects for record_bundle: [{'question', 'impact', 'answer'}].",
+                    "items": {"type": "object"}
+                },
+                "commit_spec_lock": {"type": "boolean", "default": True, "description": "For record_bundle: lock S2 spec atomically (default true)."},
                 "handoff": {
                     "type": "object",
-                    "description": "Optional S2->S3 handoff ({reading_order[], file_summaries{path: summary}, key_decisions[], risky_areas[]}) saved with commit_spec_lock or record_handoff to prevent downstream re-reads."
+                    "description": "Optional S2->S3 handoff ({reading_order[], file_summaries{path: summary}, key_decisions[], risky_areas[]}) saved with record_bundle, commit_spec_lock, or record_handoff."
                 }
             },
-            "required": ["action", "change_id"]
+            "required": ["change_id"]
         }
     },
     {
@@ -329,7 +341,8 @@ TOOLS = [
                 "test_cmd": {"type": "string", "description": "Actual test command executed (prohibits 'manual' or empty)."},
                 "test_output": {"type": "string", "description": "Compact test summary or log path from bin/sdlc-test-run."},
                 "exit_code": {"type": "integer", "description": "Actual process exit code (must be 0 to complete)."},
-                "proof_id": {"type": "string", "description": "Deterministic proof ID (PRF-...) emitted by bin/sdlc-test-run."}
+                "proof_id": {"type": "string", "description": "Deterministic proof ID (PRF-...) emitted by bin/sdlc-test-run."},
+                "handoff": {"type": "object", "description": "Optional S4->S5 handoff ({reading_order[], file_summaries{}, key_decisions[], risky_areas[]}) saved atomically on complete/complete_batch."}
             },
             "required": ["action", "change_id"]
         }
@@ -348,15 +361,18 @@ TOOLS = [
                 "action": {
                     "type": "string",
                     "enum": [
-                        "inspect_audit_context", "verification_matrix", "create_scenarios_batch",
+                        "inspect_audit_context", "submit_audit_bundle", "verification_matrix", "create_scenarios_batch",
                         "record_tests_batch", "report_bug", "submit_bug_fix", "retest_bug",
                         "record_hollow_test", "record_verification"
                     ],
-                    "description": "QA or bug remediation action to perform."
+                    "description": "QA action. Prefer 'submit_audit_bundle' to persist scenarios + test_runs + bugs + verification + QA gate inspect in 1 atomic call."
                 },
                 "change_id": {"type": "string", "description": "Target Change ID."},
                 "scenarios": {"type": "array", "description": "Array of scenario objects.", "items": {"type": "object"}},
                 "test_runs": {"type": "array", "description": "Array of test run results [{'scenario_id': 'TC-01', 'status': 'PASS'}].", "items": {"type": "object"}},
+                "bugs": {"type": "array", "description": "Array of bug objects for submit_audit_bundle: [{'bug_id', 'severity', 'classification', 'rca_phase', 'title', 'repro'}].", "items": {"type": "object"}},
+                "hollow_tests": {"type": "array", "description": "Array of hollow test objects for submit_audit_bundle: [{'test_file', 'hollow_type', 'description'}].", "items": {"type": "object"}},
+                "verification": {"type": "object", "description": "Verification verdict object for submit_audit_bundle: {'scope': 'module|full', 'total': N, 'passed': N, 'failed': N, 'coverage': 0.0, 'verdict': 'GO|NO-GO', 'notes': '...'}."},
                 "bug_id": {"type": "string", "description": "Bug identifier (e.g. BUG-01)."},
                 "severity": {"type": "string", "default": "MEDIUM", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"]},
                 "classification": {"type": "string", "default": "LOGIC-BUG", "enum": ["AI-DETECTABLE", "LOGIC-BUG", "EDGE-CASE", "SPEC-UNCLEAR"]},
@@ -465,19 +481,6 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
                 )
             elif action == "get":
                 return sm.change_get_state(change_id)
-            elif action == "complete_batch":
-                if "exit_code" not in args:
-                    raise StateMachineException(
-                        "Missing explicit 'exit_code'. Run tests via `bin/sdlc-test-run` and pass real exit_code + proof_id."
-                    )
-                return sm.task_complete_batch(
-                    change_id,
-                    args.get("task_ids") or [],
-                    args.get("test_cmd", ""),
-                    args.get("test_output", ""),
-                    int(args["exit_code"]),
-                    proof_id=args.get("proof_id"),
-                )
             elif action == "list":
                 limit = int(args.get("limit", 20))
                 return sm.change_list(limit=limit)
@@ -493,6 +496,15 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
                 return sm.gate_inspect(change_id, args.get("gate_name", "SPEC_LOCK"))
             elif action == "gate_pass":
                 return sm.gate_attempt_pass(change_id, args.get("gate_name"), args.get("approver", "orchestrator"), args.get("reason"))
+            elif action == "advance_gate":
+                return sm.gate_advance(
+                    change_id=change_id,
+                    gate_name=args.get("gate_name"),
+                    approver=args.get("approver", "orchestrator"),
+                    force_reason=args.get("reason"),
+                    next_phase=args.get("phase"),
+                    auto_transition=bool(args.get("auto_transition", True)),
+                )
             elif action == "gate_block":
                 return sm.gate_record_blocker(change_id, args.get("gate_name"), "BLOCKER", args.get("reason", ""))
             elif action == "record_handoff":
@@ -526,13 +538,27 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
         elif name == "sdlc_record_spec_bundle":
             action = args.get("action")
             if not action:
-                if "requirements" in args:
+                bundle_keys = sum(1 for k in ("requirements", "edge_cases", "threats", "clarifications", "handoff") if k in args)
+                if bundle_keys >= 2 or "commit_spec_lock" in args or "threats" in args:
+                    action = "record_bundle"
+                elif "requirements" in args:
                     action = "add_requirements"
                 elif "edge_cases" in args:
                     action = "add_edge_cases"
                 else:
-                    action = "add_requirements"
-            if action == "add_requirements":
+                    action = "record_bundle"
+            if action == "record_bundle":
+                return srv.spec_record_bundle(
+                    change_id=change_id,
+                    requirements=args.get("requirements"),
+                    edge_cases=args.get("edge_cases"),
+                    threats=args.get("threats"),
+                    clarifications=args.get("clarifications"),
+                    scope=args.get("scope", "standard"),
+                    commit_spec_lock=bool(args.get("commit_spec_lock", True)),
+                    handoff=args.get("handoff"),
+                )
+            elif action == "add_requirements":
                 return srv.spec_add_requirements_batch(change_id, args.get("requirements", []))
             elif action == "add_edge_cases":
                 return srv.spec_add_edge_cases_batch(change_id, args.get("edge_cases", []))
@@ -616,7 +642,7 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
                     raise StateMachineException(
                         "Missing explicit 'exit_code'. Run tests via `bin/sdlc-test-run` and pass real exit_code + proof_id."
                     )
-                return sm.task_complete(
+                res = sm.task_complete(
                     change_id,
                     task_id,
                     args.get("test_cmd", ""),
@@ -624,12 +650,28 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
                     int(args["exit_code"]),
                     proof_id=args.get("proof_id"),
                 )
+                ho = args.get("handoff")
+                if ho and isinstance(ho, dict):
+                    srv.handoff_create(
+                        change_id=change_id,
+                        from_phase=ho.get("from_phase", "S4"),
+                        to_phase=ho.get("to_phase", "S5"),
+                        author_role=ho.get("author_role", "developer"),
+                        key_decisions=ho.get("key_decisions") or [],
+                        risky_areas=ho.get("risky_areas") or [],
+                        reading_order=ho.get("reading_order") or [],
+                        contentious_points=ho.get("contentious_points"),
+                        implicit_assumptions=ho.get("implicit_assumptions"),
+                        file_summaries=ho.get("file_summaries"),
+                    )
+                    res["handoff_recorded"] = True
+                return res
             elif action == "complete_batch":
                 if "exit_code" not in args:
                     raise StateMachineException(
                         "Missing explicit 'exit_code'. Run tests via `bin/sdlc-test-run` and pass real exit_code + proof_id."
                     )
-                return sm.task_complete_batch(
+                res = sm.task_complete_batch(
                     change_id,
                     args.get("task_ids") or [],
                     args.get("test_cmd", ""),
@@ -637,6 +679,22 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
                     int(args["exit_code"]),
                     proof_id=args.get("proof_id"),
                 )
+                ho = args.get("handoff")
+                if ho and isinstance(ho, dict):
+                    srv.handoff_create(
+                        change_id=change_id,
+                        from_phase=ho.get("from_phase", "S4"),
+                        to_phase=ho.get("to_phase", "S5"),
+                        author_role=ho.get("author_role", "developer"),
+                        key_decisions=ho.get("key_decisions") or [],
+                        risky_areas=ho.get("risky_areas") or [],
+                        reading_order=ho.get("reading_order") or [],
+                        contentious_points=ho.get("contentious_points"),
+                        implicit_assumptions=ho.get("implicit_assumptions"),
+                        file_summaries=ho.get("file_summaries"),
+                    )
+                    res["handoff_recorded"] = True
+                return res
             elif action == "list":
                 return srv.task_list_all(change_id)
             raise ValueError(f"Unknown task action: {action}")
@@ -644,7 +702,10 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
         elif name == "sdlc_audit_and_verify":
             action = args.get("action")
             if not action:
-                if "scenarios" in args:
+                bundle_keys = sum(1 for k in ("scenarios", "test_runs", "bugs", "hollow_tests", "verification") if k in args)
+                if "verification" in args or bundle_keys >= 2:
+                    action = "submit_audit_bundle"
+                elif "scenarios" in args:
                     action = "create_scenarios_batch"
                 elif "test_runs" in args:
                     action = "record_tests_batch"
@@ -661,11 +722,20 @@ def _dispatch_tool_inner(name: str, args: Dict[str, Any]) -> Any:
                 else:
                     raise ValueError(
                         "Missing required 'action' for sdlc_audit_and_verify. "
-                        "Valid actions: inspect_audit_context, verification_matrix, create_scenarios_batch, "
+                        "Valid actions: inspect_audit_context, submit_audit_bundle, verification_matrix, create_scenarios_batch, "
                         "record_tests_batch, report_bug, submit_bug_fix, retest_bug, record_hollow_test, record_verification."
                     )
             if action == "inspect_audit_context":
                 return srv.qa_inspect_audit_context(change_id)
+            elif action == "submit_audit_bundle":
+                return srv.qa_submit_audit_bundle(
+                    change_id=change_id,
+                    scenarios=args.get("scenarios"),
+                    test_runs=args.get("test_runs"),
+                    bugs=args.get("bugs"),
+                    hollow_tests=args.get("hollow_tests"),
+                    verification=args.get("verification"),
+                )
             elif action == "verification_matrix":
                 return srv.qa_get_verification_matrix(change_id)
             elif action == "create_scenarios_batch":
